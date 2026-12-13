@@ -417,7 +417,7 @@ class ChatCompletionService:
             "default_provider": self.default_provider,
             "fallback_order": list(self.fallback_providers),
             "routing_strategy": self.routing_strategy,
-            "routing_observation_scope": "shared_redis_with_worker_local_fallback",
+            "routing_observation_scope": self.routing_telemetry.storage_scope,
             "providers": providers,
         }
 
