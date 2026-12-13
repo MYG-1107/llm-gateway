@@ -57,21 +57,17 @@ def test_strict_portable_schema_rejects_nonportable_shapes(schema: dict) -> None
         JSONSchemaResponseFormat.model_validate(request_format)
 
 
-def test_non_strict_schema_allows_optional_properties_and_additional_keys() -> None:
-    request_format = {
-        "type": "json_schema",
-        "json_schema": {
-            "name": "flexible_record",
-            "schema": {
-                "type": "object",
-                "properties": {"name": {"type": "string"}},
-                "additionalProperties": True,
-            },
-            "strict": False,
-        },
-    }
-    parsed = JSONSchemaResponseFormat.model_validate(request_format)
-    assert parsed.json_schema.strict is False
+def test_portable_schema_cannot_disable_strict_mode() -> None:
+    with pytest.raises(ValidationError):
+        JSONSchemaResponseFormat.model_validate(
+            {
+                "type": "json_schema",
+                "json_schema": {
+                    "schema": STRUCTURED_SCHEMA,
+                    "strict": False,
+                },
+            }
+        )
 
 
 def test_schema_complexity_is_bounded() -> None:
