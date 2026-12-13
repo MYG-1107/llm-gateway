@@ -320,10 +320,11 @@ Set ROUTING_STRATEGY to one of the following values:
 | lowest_cost | Ranks healthy route candidates by observed transient-failure rate, then estimated request cost using active model prices. |
 | lowest_latency | Ranks by circuit health, observed transient-failure EWMA, then successful-completion latency EWMA shared through Redis. Candidates without fresh observations retain configured order behind measured candidates. |
 
-Optimized strategies put closed circuits before half-open circuits and open circuits. Within the
-same circuit state, a lower observed transient-failure rate is preferred before applying the
-configured cost or latency objective. Missing or expired observations do not penalize a candidate.
-Priority mode always preserves the configured provider order.
+Optimized strategies put closed circuits before half-open circuits and open circuits. For
+lowest_cost, a lower observed transient-failure rate is preferred before estimated price. For
+lowest_latency, fresh measured candidates remain ahead of unmeasured candidates; within those
+groups, lower failure rate and then lower successful-latency EWMA are preferred. Missing or
+expired observations do not add a failure penalty. Priority mode always preserves configured order.
 
 The gateway reserves budget for the most expensive configured fallback candidate even when
 lowest_cost selects a cheaper primary route. This preserves the existing failover budget-safety
