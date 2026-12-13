@@ -1,6 +1,8 @@
 """Ollama local runtime implementation using its native chat API."""
 
+import json
 import logging
+from collections.abc import AsyncIterator
 from datetime import datetime, timezone
 from typing import Any
 from uuid import uuid4
@@ -8,6 +10,7 @@ from uuid import uuid4
 import httpx
 
 from app.config import Settings
+from app.providers.base import ProviderStreamChunk
 from app.providers.errors import (
     ProviderConfigurationError,
     ProviderRateLimitError,
@@ -119,6 +122,77 @@ class OllamaProvider:
                 total_tokens=prompt_tokens + completion_tokens,
             ),
         )
+
+    async def stream(
+        self,
+        request: ChatCompletionRequest,
+    ) -> AsyncIterator[ProviderStreamChunk]:
+        """Stream Ollama newline-delimited chat events and final token accounting."""
+        model = request.model or self.default_model
+        payload: dict[str, Any] = {
+            "model": model,
+            "messages": [
+                {"role": item.role, "content": item.content}
+                for item in request.messages
+            ],
+            "stream": True,
+        }
+        options: dict[str, Any] = {}
+        if request.temperature is not None:
+            options["temperature"] = request.temperature
+        if request.max_tokens is not None:
+            options["num_predict"] = request.max_tokens
+        if options:
+            payload["options"] = options
+
+        try:
+            async with self._get_client().stream(
+                "POST",
+                "/api/chat",
+                json=payload,
+            ) as response:
+                response.raise_for_status()
+                async for line in response.aiter_lines():
+                    if not line:
+                        continue
+                    data = json.loads(line)
+                    message = data.get("message") or {}
+                    content = message.get("content")
+                    done = bool(data.get("done"))
+                    usage = None
+                    if done:
+                        prompt_tokens = int(data.get("prompt_eval_count") or 0)
+                        completion_tokens = int(data.get("eval_count") or 0)
+                        usage = TokenUsage(
+                            prompt_tokens=prompt_tokens,
+                            completion_tokens=completion_tokens,
+                            total_tokens=prompt_tokens + completion_tokens,
+                        )
+                    if content or done:
+                        yield ProviderStreamChunk(
+                            content=content or None,
+                            finish_reason=(data.get("done_reason") or "stop") if done else None,
+                            usage=usage,
+                            response_id=None,
+                            created=None,
+                            model=data.get("model") or model,
+                        )
+        except httpx.TimeoutException as exc:
+            logger.warning("Ollama streaming request timed out")
+            raise ProviderUnavailableError() from exc
+        except httpx.HTTPStatusError as exc:
+            status_code = exc.response.status_code
+            logger.warning("Ollama streaming endpoint returned HTTP %s", status_code)
+            if status_code in (401, 403):
+                raise ProviderConfigurationError() from exc
+            if status_code == 429:
+                raise ProviderRateLimitError() from exc
+            if status_code >= 500:
+                raise ProviderUnavailableError() from exc
+            raise ProviderRequestError() from exc
+        except (httpx.RequestError, ValueError) as exc:
+            logger.warning("Ollama streaming connection or response failure (%s)", type(exc).__name__)
+            raise ProviderUnavailableError() from exc
 
     async def aclose(self) -> None:
         """Close the underlying HTTP connection pool."""
