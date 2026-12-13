@@ -7,7 +7,7 @@ TOKENS_PER_MILLION = Decimal("1000000")
 
 
 def estimate_input_tokens(messages: list, *, additional_prompt_bytes: int = 0) -> int:
-    """Reserve UTF-8 prompt bytes plus message overhead as an upper-bound estimate.
+    """Reserve UTF-8 prompt/schema bytes plus message overhead as an upper-bound estimate.
 
     This is intentionally more conservative than a tokenizer approximation. Actual
     provider-reported token counts are used during settlement and unused budget is refunded.
