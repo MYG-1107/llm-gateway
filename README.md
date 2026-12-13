@@ -4,9 +4,9 @@ A multi-provider LLM gateway built with FastAPI. It provides one normalized chat
 API for OpenAI, Anthropic Claude, and Ollama, with team API-key authentication, distributed
 request/token quotas, persistent usage accounting, and daily/monthly spending budgets.
 
-> **Status:** Phase 6. The gateway includes provider adapters, team authentication, Redis quotas,
-> configurable model pricing, transactional budgets, provider failover, circuit breakers, distributed
-> tracing, Prometheus metrics, and a provisioned Grafana dashboard.
+> **Status:** Phase 7. The gateway includes provider adapters, team authentication, Redis quotas,
+> budgets, provider failover, circuit breakers, OpenTelemetry, Prometheus, Grafana, production
+> configuration guardrails, automated security checks, and container release workflows.
 
 ## Features
 
@@ -27,7 +27,11 @@ request/token quotas, persistent usage accounting, and daily/monthly spending bu
 - Authenticated Prometheus metrics for HTTP latency, provider attempts, retries, fallbacks,
   token usage, actual cost, rate/budget rejections, and circuit state.
 - Docker Compose Prometheus and Grafana services with a provisioned gateway dashboard.
-- Alembic migrations, Docker Compose, automated tests, Ruff, and GitHub Actions.
+- Production host validation, strong-secret checks, request-body limits, security headers, and disabled API docs in production.
+- Non-root container, health check, one-shot migration service, private-by-default port bindings, and required deployment secrets.
+- Dependency auditing, Docker/Compose CI validation, tagged GHCR release workflow, and Dependabot updates.
+- Opt-in Locust load scenarios that disable chat traffic unless explicitly enabled.
+- Alembic migrations, automated tests, Ruff, and GitHub Actions.
 
 ## Architecture
 
@@ -354,6 +358,40 @@ The Compose Prometheus service scrapes the gateway using the same token and Graf
 provisioned with the LLM Gateway Overview dashboard. Prometheus and Grafana ports are bound to
 127.0.0.1 by default; keep them private or add an authenticated reverse proxy before remote use.
 
+
+## Verification and deployment
+
+Phase 7 adds production guardrails and a deployment runbook. Review
+[`docs/DEPLOYMENT.md`](docs/DEPLOYMENT.md) before deploying.
+
+- Production mode requires a non-placeholder `ADMIN_API_TOKEN` of at least 32 characters and
+  explicit `ALLOWED_HOSTS`. Interactive API documentation is disabled in production.
+- The application rejects request bodies larger than `MAX_REQUEST_BODY_BYTES` (1 MiB by default)
+  and adds standard security response headers. HSTS is opt-in and should be enabled only after
+  HTTPS is enforced at the reverse proxy.
+- Docker runs the application as a non-root user. Database migrations run once in a dedicated
+  Compose `migrate` service before the gateway starts; they are not executed by each gateway
+  replica during startup.
+- Compose binds gateway, PostgreSQL, Redis, Prometheus, and Grafana ports to localhost by default.
+  Put the gateway behind TLS termination and do not expose internal services to untrusted networks.
+- CI runs Ruff, `pip-audit`, migration validation, automated tests, Docker image build, and Compose
+  configuration validation. Dependabot proposes dependency updates.
+- Pushing a `v*` tag publishes the container to GitHub Container Registry (GHCR).
+
+### Load testing
+
+Install the optional load-test dependencies and start Locust:
+
+~~~bash
+python -m pip install -e ".[load]"
+locust -f load-tests/locustfile.py --host http://127.0.0.1:8000
+~~~
+
+The default profile sends health/readiness requests only. Chat traffic is disabled unless
+`LOAD_TEST_ENABLE_CHAT=true` is explicitly set and `LOAD_TEST_API_KEY` is provided. Run chat
+load only in staging with a dedicated test team, a low budget, and a low completion-token limit;
+upstream inference may incur charges.
+
 ## Usage and cost reports
 
 Retrieve a team's usage summary and up to 100 most recent records in the requested inclusive
@@ -410,6 +448,11 @@ pricing before enabling that model for client traffic.
 | OTEL_TRACE_SAMPLE_RATIO | 1.0 | Root trace sampling ratio from 0.0 to 1.0 |
 | METRICS_BEARER_TOKEN | unset | Metrics scrape token; falls back to admin token |
 | GRAFANA_ADMIN_PASSWORD | unset | Grafana admin password for the Compose service |
+| ALLOWED_HOSTS | ["*"] | Allowed host header values; no wildcard in production |
+| MAX_REQUEST_BODY_BYTES | 1048576 | Maximum request body size in bytes |
+| HSTS_ENABLED | false | Emit HSTS after HTTPS is enforced at the edge |
+| GATEWAY_HOST_BIND | 127.0.0.1 | Host interface for the Compose gateway port |
+| GATEWAY_PORT | 8000 | Host port for the Compose gateway |
 | FALLBACK_PROVIDERS | [] | Ordered JSON list of fallback providers |
 | PROVIDER_RETRY_ATTEMPTS | 1 | Retries per provider for transient failures |
 | PROVIDER_RETRY_BASE_SECONDS | 0.25 | Initial retry backoff |
@@ -465,12 +508,12 @@ charges.
    circuit breakers, actual-provider billing, and provider health. Implemented.
 6. **Phase 6 — Observability:** OpenTelemetry traces, Prometheus metrics, and Grafana dashboards. Implemented.
 7. **Phase 7 — Verification and deployment:** resilience tests, load tests, hardening, CI/CD,
-   and deployment documentation.
+   and deployment documentation. Implemented.
 8. **Phase 8 — Evaluation and optimization:** quality evaluation and cost/latency-aware routing.
 
 ## Security boundary
 
-Phase 6 adds tracing and metrics. This remains a portfolio system requiring
-deployment hardening before public production use. Protect the admin token, use TLS at the edge,
-restrict database/Redis network access, and keep provider credentials in a secret manager.
-See SECURITY.md.
+Phase 7 adds deployment guardrails, release automation, and verification. These controls do not
+replace a formal security review or environment-specific operational validation. Use TLS at the
+edge, keep database/Redis private, maintain tested backups, and store provider credentials in a
+secrets manager. See SECURITY.md and docs/DEPLOYMENT.md.
