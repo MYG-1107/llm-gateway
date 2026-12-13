@@ -38,7 +38,10 @@ class EvaluationRunner:
             provider = providers.get(candidate.provider)
             if provider is None or not provider.is_configured:
                 raise ValueError(f"Provider {candidate.provider!r} is not configured.")
-            if candidate.input_price_per_million_usd < 0 or candidate.output_price_per_million_usd < 0:
+            if (
+                candidate.input_price_per_million_usd < 0
+                or candidate.output_price_per_million_usd < 0
+            ):
                 raise ValueError("Evaluation pricing cannot be negative.")
         self.providers = providers
         self.candidates = candidates
@@ -49,7 +52,9 @@ class EvaluationRunner:
         total = Decimal("0")
         for candidate in self.candidates:
             for sample in samples:
-                prompt_tokens = estimate_input_tokens([ChatMessage(role="user", content=sample.prompt)])
+                prompt_tokens = estimate_input_tokens(
+                    [ChatMessage(role="user", content=sample.prompt)]
+                )
                 total += calculate_cost(
                     prompt_tokens=prompt_tokens,
                     completion_tokens=self.max_output_tokens,
@@ -72,7 +77,8 @@ class EvaluationRunner:
         estimated_upper_bound = self.estimate_upper_bound(samples)
         if estimated_upper_bound > max_estimated_cost_usd:
             raise ValueError(
-                "Estimated evaluation cost exceeds --max-estimated-cost-usd; no provider calls were made."
+                "Estimated evaluation cost exceeds --max-estimated-cost-usd; "
+                "no provider calls were made."
             )
 
         candidate_reports = []
@@ -89,7 +95,9 @@ class EvaluationRunner:
                 try:
                     response = await provider.complete(request)
                     latency_ms = max(0, int((time.perf_counter() - started) * 1000))
-                    output = response.choices[0].message.content or "" if response.choices else ""
+                    output = ""
+                    if response.choices:
+                        output = response.choices[0].message.content or ""
                     prompt_tokens = response.usage.prompt_tokens
                     completion_tokens = response.usage.completion_tokens
                     actual_cost = calculate_cost(
@@ -124,10 +132,21 @@ class EvaluationRunner:
                     )
 
             successes = [row for row in sample_reports if row["status"] == "succeeded"]
-            quality = [row["quality_score"] for row in successes if row.get("quality_score") is not None]
+            quality = [
+                row["quality_score"]
+                for row in successes
+                if row.get("quality_score") is not None
+            ]
             latencies = [row["latency_ms"] for row in sample_reports]
             latencies_sorted = sorted(latencies)
             p95_index = max(0, math.ceil(0.95 * len(latencies_sorted)) - 1)
+            average_quality = (
+                round(sum(quality) / len(quality), 4) if quality else None
+            )
+            total_actual_cost = sum(
+                (Decimal(row["actual_cost_usd"]) for row in successes),
+                Decimal("0"),
+            )
             candidate_reports.append(
                 {
                     "provider": candidate.provider,
@@ -142,12 +161,12 @@ class EvaluationRunner:
                         "failure_count": len(sample_reports) - len(successes),
                         "average_latency_ms": round(sum(latencies) / len(latencies), 2),
                         "p95_latency_ms": latencies_sorted[p95_index],
-                        "average_quality_score": round(sum(quality) / len(quality), 4) if quality else None,
-                        "total_actual_cost_usd": str(
-                            sum((Decimal(row["actual_cost_usd"]) for row in successes), Decimal("0"))
-                        ),
+                        "average_quality_score": average_quality,
+                        "total_actual_cost_usd": str(total_actual_cost),
                         "prompt_tokens": sum(row.get("prompt_tokens", 0) for row in successes),
-                        "completion_tokens": sum(row.get("completion_tokens", 0) for row in successes),
+                        "completion_tokens": sum(
+                            row.get("completion_tokens", 0) for row in successes
+                        ),
                     },
                     "samples": sample_reports,
                 }
@@ -161,8 +180,8 @@ class EvaluationRunner:
             "max_estimated_cost_usd": str(max_estimated_cost_usd),
             "estimated_worst_case_cost_usd": str(estimated_upper_bound),
             "scoring_note": (
-                "Lexical coverage/token-overlap metrics are heuristic signals, not semantic, factuality, "
-                "safety, or human-preference judgments."
+                "Lexical coverage/token-overlap metrics are heuristic signals, not "
+                "semantic, factuality, safety, or human-preference judgments."
             ),
             "candidates": candidate_reports,
         }
