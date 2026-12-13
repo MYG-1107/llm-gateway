@@ -1,0 +1,165 @@
+# Deployment and Operations Runbook
+
+This runbook describes a controlled Docker Compose deployment for the LLM Gateway. It is not
+a substitute for a threat model, managed secrets, a TLS reverse proxy, database backups, or
+provider-specific operational review.
+
+## 1. Prepare the host and secrets
+
+Use a supported Linux host with Docker Engine and the Docker Compose v2 plugin. Keep the host
+patched and restrict SSH and administrative access.
+
+Create the deployment environment file:
+
+~~~bash
+cp .env.example .env
+~~~
+
+Set unique, randomly generated values for:
+
+- `POSTGRES_PASSWORD`
+- `ADMIN_API_TOKEN` (at least 32 random characters)
+- `GRAFANA_ADMIN_PASSWORD`
+- `METRICS_BEARER_TOKEN` (optional; otherwise the admin token protects metrics)
+
+For production, also set:
+
+~~~dotenv
+APP_ENV=production
+ALLOWED_HOSTS=["gateway.example.com"]
+HSTS_ENABLED=true
+GATEWAY_HOST_BIND=127.0.0.1
+GATEWAY_PORT=8000
+~~~
+
+Use the exact public hostname served by the TLS reverse proxy. Do not use `*` in production.
+Enable HSTS only after HTTPS is enforced at the edge for the hostname and its subdomains.
+Keep `.env` out of source control and restrict its file permissions:
+
+~~~bash
+chmod 600 .env
+~~~
+
+Store long-lived credentials in a secrets manager where the hosting platform supports one.
+Rotate example values before the first production launch.
+
+## 2. Validate and start the stack
+
+Render the Compose configuration before applying it:
+
+~~~bash
+docker compose config --quiet
+~~~
+
+Build and start the stack:
+
+~~~bash
+docker compose up --build -d
+docker compose ps
+docker compose logs --tail=100 migrate gateway
+~~~
+
+The `migrate` one-shot service applies Alembic migrations before the gateway starts. The gateway
+container itself runs Uvicorn only; it does not race other replicas by applying schema changes at
+every application startup. For multi-replica deployments, run the migration job once per release
+before rolling out application replicas.
+
+The gateway, Prometheus, Grafana, PostgreSQL, and Redis ports are bound to loopback by default.
+Put the gateway behind a TLS reverse proxy and keep database, Redis, Prometheus, and Grafana
+private. Do not expose Grafana or Prometheus directly to the public internet.
+
+## 3. Verify the deployment
+
+Check the application liveness and readiness endpoints from the host:
+
+~~~bash
+curl --fail http://127.0.0.1:8000/health/live
+curl --fail http://127.0.0.1:8000/health/ready
+~~~
+
+Readiness requires the configured primary provider, database, and Redis rate limiter to be ready.
+It does not issue a billable LLM request.
+
+Check the authenticated metrics endpoint:
+
+~~~bash
+curl --fail http://127.0.0.1:8000/metrics \\
+  -H "Authorization: Bearer $ADMIN_API_TOKEN"
+~~~
+
+Open Grafana through a private tunnel or local host access. Confirm the Prometheus data source is
+healthy and the LLM Gateway Overview dashboard receives samples.
+
+## 4. Release and rollback
+
+CI validates lint, migrations, tests, dependency vulnerabilities, Docker build, and Compose
+configuration for every pull request. Pushing a version tag such as `v0.7.0` builds and publishes
+the container image to GitHub Container Registry.
+
+For a production release:
+
+1. Review the pull request and its successful CI checks.
+2. Back up PostgreSQL and verify that the backup is restorable.
+3. Publish and record the immutable image digest for the release.
+4. Apply database migrations once with the release image.
+5. Roll out the gateway image and verify readiness, logs, metrics, and provider health.
+6. Keep the prior image digest available for application rollback.
+
+Database migrations are not automatically reversed during rollback. Check migration compatibility
+before rolling back application code; take a fresh backup before any destructive schema action.
+
+## 5. Database backup and recovery
+
+The Compose named volume is persistence, not a backup. Configure scheduled PostgreSQL backups
+outside the host and use retention appropriate to the service's recovery objectives. Encrypt
+backups, restrict backup credentials, and periodically restore into an isolated environment.
+Document recovery point and recovery time objectives before production use.
+
+Do not assume the Redis volume is a durable source of truth for rate-limit or circuit-breaker
+state. Redis state can be rebuilt; persistent customer, key, budget, and usage data lives in
+PostgreSQL and requires independent backup protection.
+
+## 6. Safe load testing
+
+Install the optional load-test dependencies:
+
+~~~bash
+python -m pip install -e ".[load]"
+~~~
+
+Run health-only traffic first:
+
+~~~bash
+locust -f load-tests/locustfile.py --host http://127.0.0.1:8000
+~~~
+
+Chat-completion load is disabled by default. To enable it, set
+`LOAD_TEST_ENABLE_CHAT=true` and provide a dedicated staging `LOAD_TEST_API_KEY`. Use a
+test team with a low daily/monthly budget, a small completion limit, and an explicitly configured
+model price. Chat load can incur provider charges or consume local inference capacity. Never run
+chat load against production without an approved change window and budget.
+
+## 7. Incident checks
+
+- **Gateway not ready:** inspect `docker compose logs gateway`, PostgreSQL readiness, Redis
+  connectivity, allowed hosts, and provider credentials.
+- **Budget or rate-limit rejections:** inspect the team configuration and corresponding Prometheus
+  counters. Do not raise limits without an owner-approved cost decision.
+- **Provider fallback spikes:** inspect provider attempt failures, latency, circuit state, and the
+  protected `/admin/v1/provider-health` endpoint.
+- **Telemetry missing:** check OTLP endpoint/network configuration, Prometheus target health,
+  scrape-token agreement, and Grafana's Prometheus data source.
+- **Migration failed:** do not start new gateway replicas until the schema state and migration
+  logs have been reviewed.
+
+## 8. Production acceptance checklist
+
+- [ ] Production secrets are unique, strong, and stored outside version control.
+- [ ] `APP_ENV=production` and `ALLOWED_HOSTS` lists only the deployed hostnames.
+- [ ] TLS is enforced at the reverse proxy; HSTS is enabled only after TLS validation.
+- [ ] Administrative and metrics endpoints are not publicly exposed.
+- [ ] PostgreSQL backup, restore, and retention checks are complete.
+- [ ] Migration is a single release step before application rollout.
+- [ ] Provider/model prices and team budgets are verified.
+- [ ] Health checks, alerts, traces, metrics, and Grafana dashboards have been tested.
+- [ ] Load testing was run against a staging environment with an explicit budget.
