@@ -108,6 +108,7 @@ def upgrade() -> None:
         sa.Column("error_code", sa.String(length=80), nullable=True),
         sa.Column("created_at", sa.DateTime(timezone=True), nullable=False),
         sa.Column("completed_at", sa.DateTime(timezone=True), nullable=True),
+        sa.Column("reservation_expires_at", sa.DateTime(timezone=True), nullable=False),
     )
     op.create_index(
         "ix_usage_records_team_created",
