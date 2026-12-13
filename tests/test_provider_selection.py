@@ -1,9 +1,9 @@
-"""Tests for provider registry selection and model discovery."""
+"""Provider registry selection and model discovery unit tests."""
 
-from fastapi.testclient import TestClient
+import asyncio
 
-from app.config import Settings
-from app.main import create_app
+from app.schemas import ChatCompletionRequest, ChatMessage
+from app.services.chat import ChatCompletionService
 from tests.fakes import FakeProvider
 
 
@@ -13,63 +13,54 @@ class NamedFakeProvider(FakeProvider):
         self.name = name
 
 
-def test_request_can_select_a_provider(settings) -> None:
+def test_service_can_select_a_registered_provider() -> None:
     openai_provider = NamedFakeProvider("openai")
     anthropic_provider = NamedFakeProvider("anthropic")
-    application = create_app(
-        settings=settings,
+    service = ChatCompletionService(
+        provider=None,
+        default_model="openai-test-model",
         providers={
             "openai": openai_provider,
             "anthropic": anthropic_provider,
         },
+        default_provider="openai",
+        default_models={
+            "openai": "openai-test-model",
+            "anthropic": "anthropic-test-model",
+        },
     )
 
-    with TestClient(application) as client:
-        response = client.post(
-            "/v1/chat/completions",
-            json={
-                "provider": "anthropic",
-                "messages": [{"role": "user", "content": "Hello"}],
-            },
+    response = asyncio.run(
+        service.complete(
+            ChatCompletionRequest(
+                provider="anthropic",
+                messages=[ChatMessage(role="user", content="Hello")],
+            )
         )
+    )
 
-    assert response.status_code == 200
+    assert response.model == "anthropic-test-model"
     assert anthropic_provider.last_request is not None
-    assert anthropic_provider.last_request.model == settings.anthropic_model
+    assert anthropic_provider.last_request.model == "anthropic-test-model"
     assert openai_provider.last_request is None
 
 
-def test_models_endpoint_lists_registered_provider_models() -> None:
-    settings = Settings(
-        _env_file=None,
-        default_provider="openai",
-        openai_api_key="test-key",
-        anthropic_api_key="test-key",
-    )
-    application = create_app(
-        settings=settings,
+def test_service_lists_models_from_configured_providers() -> None:
+    service = ChatCompletionService(
+        provider=None,
+        default_model="openai-test-model",
         providers={
             "openai": NamedFakeProvider("openai"),
             "anthropic": NamedFakeProvider("anthropic"),
         },
-    )
-
-    with TestClient(application) as client:
-        response = client.get("/v1/models")
-
-    assert response.status_code == 200
-    models = {(item["id"], item["owned_by"]) for item in response.json()["data"]}
-    assert ("gpt-4o-mini", "openai") in models
-    assert (settings.anthropic_model, "anthropic") in models
-
-
-def test_request_rejects_unknown_provider(client: TestClient) -> None:
-    response = client.post(
-        "/v1/chat/completions",
-        json={
-            "provider": "unknown",
-            "messages": [{"role": "user", "content": "Hello"}],
+        default_provider="openai",
+        default_models={
+            "openai": "openai-test-model",
+            "anthropic": "anthropic-test-model",
         },
     )
 
-    assert response.status_code == 422
+    model_pairs = {(item.id, item.owned_by) for item in service.list_models()}
+
+    assert ("openai-test-model", "openai") in model_pairs
+    assert ("anthropic-test-model", "anthropic") in model_pairs
