@@ -305,6 +305,8 @@ def test_provider_health_exposes_fresh_routing_observations() -> None:
         assert primary["observed_latency_ewma_ms"] == pytest.approx(75.0)
         assert primary["observed_failure_rate"] == pytest.approx(0.2)
         assert primary["routing_attempts"] == 2
+        assert primary["routing_successes"] == 1
+        assert primary["routing_failures"] == 1
         assert primary["routing_observation_age_seconds"] is not None
 
     asyncio.run(run())
