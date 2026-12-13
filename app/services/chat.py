@@ -225,6 +225,17 @@ class ChatCompletionService:
                             await asyncio.sleep(delay)
                         continue
                     break
+                except asyncio.CancelledError:
+                    duration = time.perf_counter() - started_at
+                    if self.metrics is not None:
+                        self.metrics.provider_attempt_finished(
+                            provider=route.provider,
+                            duration_seconds=duration,
+                            error_code="provider_call_cancelled",
+                        )
+                    await self.circuit_breaker.release_probe(route.provider)
+                    await self._publish_circuit_state(route.provider)
+                    raise
                 except ProviderError as exc:
                     duration = time.perf_counter() - started_at
                     if self.metrics is not None:
