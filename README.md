@@ -283,7 +283,7 @@ breaker and transient retry policy still apply.
 Administrators can inspect provider configuration and circuit state:
 
 ~~~bash
-curl http://localhost:8000/admin/v1/provider-health \\
+curl http://localhost:8000/admin/v1/provider-health \
   -H "X-Admin-Token: $ADMIN_API_TOKEN"
 ~~~
 
