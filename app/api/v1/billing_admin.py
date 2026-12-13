@@ -4,7 +4,7 @@ from datetime import date, datetime, time, timedelta, timezone
 from decimal import Decimal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
-from sqlalchemy import select
+from sqlalchemy import case, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.v1.admin import verify_admin_token
@@ -33,7 +33,7 @@ async def upsert_model_pricing(
     payload: ModelPricingUpsertRequest,
     session: AsyncSession = Depends(get_db_session),
 ) -> ModelPricing:
-    """Create or update the cost per million input/output tokens for a model."""
+    """Create or update cost per million input/output tokens for a model."""
     pricing = await session.scalar(
         select(ModelPricing)
         .where(
@@ -113,7 +113,7 @@ async def get_team_usage(
     end_date: date | None = Query(default=None),
     session: AsyncSession = Depends(get_db_session),
 ) -> TeamUsageReport:
-    """Return request-level usage plus cost/token totals for an inclusive date range."""
+    """Return aggregate team usage plus up to 100 newest records in the date range."""
     team = await session.get(Team, team_id)
     if team is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Team not found.")
@@ -129,46 +129,64 @@ async def get_team_usage(
 
     start_at = datetime.combine(range_start, time.min, tzinfo=timezone.utc)
     end_at = datetime.combine(range_end + timedelta(days=1), time.min, tzinfo=timezone.utc)
-    query = (
-        select(UsageRecord)
-        .where(
-            UsageRecord.team_id == team_id,
-            UsageRecord.created_at >= start_at,
-            UsageRecord.created_at < end_at,
+    filters = (
+        UsageRecord.team_id == team_id,
+        UsageRecord.created_at >= start_at,
+        UsageRecord.created_at < end_at,
+    )
+
+    totals = (
+        await session.execute(
+            select(
+                func.count(UsageRecord.id),
+                func.coalesce(
+                    func.sum(case((UsageRecord.status == "succeeded", 1), else_=0)),
+                    0,
+                ),
+                func.coalesce(
+                    func.sum(case((UsageRecord.status == "failed", 1), else_=0)),
+                    0,
+                ),
+                func.coalesce(func.sum(UsageRecord.prompt_tokens), 0),
+                func.coalesce(func.sum(UsageRecord.completion_tokens), 0),
+                func.coalesce(func.sum(UsageRecord.actual_cost_usd), Decimal("0")),
+                func.coalesce(
+                    func.sum(
+                        case(
+                            (UsageRecord.status == "pending", UsageRecord.reserved_cost_usd),
+                            else_=Decimal("0"),
+                        )
+                    ),
+                    Decimal("0"),
+                ),
+            ).where(*filters)
         )
-        .order_by(UsageRecord.created_at.desc())
-    )
-    rows = list((await session.scalars(query)).all())
+    ).one()
 
-    successful = [row for row in rows if row.status == "succeeded"]
-    failed_count = sum(row.status == "failed" for row in rows)
-    prompt_tokens = sum(row.prompt_tokens for row in rows)
-    completion_tokens = sum(row.completion_tokens for row in rows)
-    actual_cost = sum(
-        (Decimal(row.actual_cost_usd) for row in rows),
-        start=Decimal("0"),
-    )
-    pending_reserved = sum(
+    rows = list(
         (
-            Decimal(row.reserved_cost_usd)
-            for row in rows
-            if row.status == "pending"
-        ),
-        start=Decimal("0"),
+            await session.scalars(
+                select(UsageRecord)
+                .where(*filters)
+                .order_by(UsageRecord.created_at.desc())
+                .limit(100)
+            )
+        ).all()
     )
 
+    request_count, successful, failed, prompt, completion, actual_cost, pending_reserved = totals
     summary = TeamUsageSummary(
         team_id=team_id,
         period_start=range_start,
         period_end=range_end,
-        request_count=len(rows),
-        successful_requests=len(successful),
-        failed_requests=failed_count,
-        prompt_tokens=prompt_tokens,
-        completion_tokens=completion_tokens,
-        total_tokens=prompt_tokens + completion_tokens,
-        actual_cost_usd=actual_cost,
-        pending_reserved_cost_usd=pending_reserved,
+        request_count=int(request_count),
+        successful_requests=int(successful),
+        failed_requests=int(failed),
+        prompt_tokens=int(prompt),
+        completion_tokens=int(completion),
+        total_tokens=int(prompt) + int(completion),
+        actual_cost_usd=Decimal(actual_cost),
+        pending_reserved_cost_usd=Decimal(pending_reserved),
     )
     records = [
         UsageRecordResponse(
@@ -187,6 +205,6 @@ async def get_team_usage(
             created_at=row.created_at,
             completed_at=row.completed_at,
         )
-        for row in rows[:100]
+        for row in rows
     ]
     return TeamUsageReport(summary=summary, records=records)
