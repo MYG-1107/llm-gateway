@@ -7,7 +7,7 @@ from app.evaluation.dataset import EvaluationSample
 
 
 def _tokens(value: str) -> set[str]:
-    return set(re.findall(r"[\\w']+", value.casefold()))
+    return set(re.findall(r"[\w']+", value.casefold()))
 
 
 def score_response(response_text: str, sample: EvaluationSample) -> dict[str, float | None]:
