@@ -26,7 +26,8 @@ def _validate_schema_tree(node: Any, *, strict: bool, depth: int = 0, budget: li
     if isinstance(node, dict):
         reference = node.get("$ref")
         if reference is not None and (
-            not isinstance(reference, str) or not reference.startswith("#/")
+            not isinstance(reference, str)
+            or (reference != "#" and not reference.startswith("#/"))
         ):
             raise ValueError("Only local JSON schema references are supported.")
 
