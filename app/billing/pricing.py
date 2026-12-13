@@ -6,7 +6,7 @@ USD_QUANTUM = Decimal("0.00000001")
 TOKENS_PER_MILLION = Decimal("1000000")
 
 
-def estimate_input_tokens(messages: list, bytes_per_token: int = 4) -> int:
+def estimate_input_tokens(messages: list) -> int:
     """Reserve UTF-8 prompt bytes plus message overhead as an upper-bound estimate.
 
     This is intentionally more conservative than a tokenizer approximation. Actual
