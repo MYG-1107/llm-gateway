@@ -75,6 +75,9 @@ class RoutingTelemetry:
         if observation_ttl_seconds < 1:
             raise ValueError("observation_ttl_seconds must be positive.")
         self._redis = redis
+        self.storage_scope = (
+            "redis_shared_with_worker_local_fallback" if redis is not None else "worker_local_only"
+        )
         self._key_prefix = key_prefix
         self._latency_alpha = latency_ewma_alpha
         self._failure_alpha = failure_ewma_alpha
