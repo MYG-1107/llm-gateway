@@ -403,6 +403,7 @@ class ChatCompletionService:
                 attempts += 1
                 last_attempted_provider = route.provider
                 emitted_event = False
+                received_usage = False
                 started_at = time.perf_counter()
                 if self.metrics is not None:
                     self.metrics.provider_attempt_started(route.provider)
@@ -419,6 +420,7 @@ class ChatCompletionService:
                         try:
                             async for chunk in provider.stream(normalized_request):
                                 emitted_event = True
+                                received_usage = received_usage or chunk.usage is not None
                                 yield ProviderStreamChunk(
                                     content=chunk.content,
                                     finish_reason=chunk.finish_reason,
