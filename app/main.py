@@ -8,7 +8,9 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, HTTPException, Request, status
 from fastapi.responses import JSONResponse, Response
-from opentelemetry.instrumentation.fastapi import FastAPIInstrumentor
+from opentelemetry.context import attach, detach
+from opentelemetry.propagate import extract
+from opentelemetry.trace import Status, StatusCode
 from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
 from redis.asyncio import Redis
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -133,7 +135,6 @@ def create_app(
             if database_engine is not None:
                 await database_engine.dispose()
             tracer_provider.force_flush(timeout_millis=5000)
-            FastAPIInstrumentor.uninstrument_app(application)
             tracer_provider.shutdown()
 
     application = FastAPI(
@@ -194,20 +195,52 @@ def create_app(
     application.include_router(admin_router)
     application.include_router(billing_admin_router)
 
+    http_tracer = tracer_provider.get_tracer("llm_gateway.http")
+
     @application.middleware("http")
     async def collect_http_metrics(request: Request, call_next):
-        """Observe matched route templates without collecting raw URL values."""
+        """Trace matched routes while excluding raw paths, queries, and headers."""
         started_at = time.perf_counter()
         gateway_metrics.http_requests_in_progress.inc()
         status_code = 500
+        route_template = "unmatched"
+
+        # Only W3C trace context is extracted; arbitrary baggage and request headers
+        # are not copied into spans.
+        carrier = {}
+        traceparent = request.headers.get("traceparent")
+        tracestate = request.headers.get("tracestate")
+        if traceparent:
+            carrier["traceparent"] = traceparent
+        if tracestate:
+            carrier["tracestate"] = tracestate
+        parent_context = extract(carrier)
+        context_token = attach(parent_context)
         try:
-            response = await call_next(request)
-            status_code = response.status_code
-            return response
+            with http_tracer.start_as_current_span(
+                "http.server.request",
+                record_exception=False,
+                set_status_on_exception=False,
+            ) as span:
+                span.set_attribute("http.request.method", request.method.upper())
+                try:
+                    response = await call_next(request)
+                    status_code = response.status_code
+                    route_object = request.scope.get("route")
+                    route_template = getattr(route_object, "path", "unmatched")
+                    span.update_name(f"{request.method.upper()} {route_template}")
+                    span.set_attribute("http.route", route_template)
+                    span.set_attribute("http.response.status_code", status_code)
+                    if status_code >= 500:
+                        span.set_status(Status(StatusCode.ERROR, "server_error"))
+                    return response
+                except Exception:
+                    span.set_status(Status(StatusCode.ERROR, "internal_server_error"))
+                    span.set_attribute("http.response.status_code", 500)
+                    raise
         finally:
+            detach(context_token)
             gateway_metrics.http_requests_in_progress.dec()
-            route_object = request.scope.get("route")
-            route_template = getattr(route_object, "path", "unmatched")
             if route_template != "/metrics":
                 gateway_metrics.observe_http_request(
                     method=request.method,
@@ -250,10 +283,6 @@ def create_app(
             headers={"Content-Type": CONTENT_TYPE_LATEST},
         )
 
-    FastAPIInstrumentor.instrument_app(
-        application,
-        tracer_provider=tracer_provider,
-    )
     return application
 
 
