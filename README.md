@@ -6,7 +6,7 @@ request/token quotas, persistent usage accounting, and daily/monthly spending bu
 
 > **Status:** Phase 8. The gateway includes provider adapters, team authentication, Redis quotas,
 > budgets, provider failover, circuit breakers, OpenTelemetry, Prometheus, Grafana, production
-> hardening, cost/latency-aware routing, and a cost-capped offline evaluation workflow.
+> hardening, cost/latency-aware routing, and a cost-capped dataset-based evaluation workflow.
 
 ## Features
 
@@ -22,7 +22,7 @@ request/token quotas, persistent usage accounting, and daily/monthly spending bu
   and latency.
 - Ordered provider fallback, bounded exponential retries, and per-provider circuit breakers.
 - Configurable priority, lowest-estimated-cost, and lowest-observed-latency route ordering.
-- Offline evaluation datasets with lexical quality signals, provider latency, token usage, and cost reports.
+- Dataset-based evaluation with lexical quality signals, provider latency, token usage, and cost reports.
 - Evaluation CLI requires explicit live-call opt-in, active model prices, and a preflight spend ceiling.
 - Redis-coordinated circuit state with a single half-open recovery probe across gateway workers.
 - Admin-only provider health diagnostics and fallback-aware budget reservations.
@@ -325,7 +325,7 @@ estimate; it is not a provider-side quote. lowest_latency observations are proce
 reset on restart, and are not shared across replicas. Use priority where cold-start or
 cross-worker consistency is more important than adapting to recent latency.
 
-### Offline quality and cost evaluation
+### Dataset-based quality and cost evaluation
 
 The evaluation runner compares provider/model candidates over a JSONL dataset. Each sample must
 contain an id, prompt, and at least one scoring field: expected_keywords, expected_phrases,
@@ -350,9 +350,10 @@ python -m app.evaluation.cli \
 
 --live is mandatory before provider calls. The evaluator runs sequentially, checks the total
 worst-case estimate against --max-estimated-cost-usd before making calls, and stops scheduling
-further samples when reported spend plus the next sample estimate would exceed the cap. This is a
-preflight and stop condition, not a provider-enforced hard billing limit: a single response or
-provider-side failure may still cost more than estimated. Reports contain sample IDs, scores,
+further samples when reported spend plus the next sample estimate would exceed the cap. An
+upstream failure also stops the run because its charge may be unknown. This is a preflight and
+stop condition, not a provider-enforced hard billing limit: a single response may still cost more
+than estimated. Reports contain sample IDs, scores,
 latencies, token counts, and costs, but do not include prompts, references, or model responses.
 Do not put personal, confidential, or customer data in evaluation datasets or sample IDs.
 
