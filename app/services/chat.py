@@ -402,6 +402,8 @@ class ChatCompletionService:
                         4,
                     ),
                     "routing_attempts": int(observation.get("attempts", 0)),
+                    "routing_successes": int(observation.get("successes", 0)),
+                    "routing_failures": int(observation.get("failures", 0)),
                     "routing_observation_age_seconds": (
                         round(float(observation["age_seconds"]), 2)
                         if "age_seconds" in observation
