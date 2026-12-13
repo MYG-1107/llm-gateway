@@ -93,6 +93,20 @@ class AnthropicProvider:
         if request.temperature is not None:
             payload["temperature"] = request.temperature
 
+        if request.response_format is not None:
+            output_schema = dict(request.response_format.json_schema.schema_definition)
+            if request.response_format.json_schema.description:
+                output_schema.setdefault(
+                    "description",
+                    request.response_format.json_schema.description,
+                )
+            payload["output_config"] = {
+                "format": {
+                    "type": "json_schema",
+                    "schema": output_schema,
+                }
+            }
+
         try:
             message = await client.messages.create(**payload)
         except AuthenticationError as exc:
@@ -168,6 +182,20 @@ class AnthropicProvider:
             payload["system"] = "\n\n".join(system_parts)
         if request.temperature is not None:
             payload["temperature"] = request.temperature
+
+        if request.response_format is not None:
+            output_schema = dict(request.response_format.json_schema.schema_definition)
+            if request.response_format.json_schema.description:
+                output_schema.setdefault(
+                    "description",
+                    request.response_format.json_schema.description,
+                )
+            payload["output_config"] = {
+                "format": {
+                    "type": "json_schema",
+                    "schema": output_schema,
+                }
+            }
 
         try:
             async with client.messages.stream(**payload) as message_stream:
