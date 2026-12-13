@@ -169,3 +169,26 @@ def test_trusted_host_middleware_rejects_unlisted_host() -> None:
         response = test_client.get("/health/live")
 
     assert response.status_code == 400
+
+
+def test_production_blank_metrics_token_falls_back_to_admin_secret() -> None:
+    settings = Settings(
+        _env_file=None,
+        app_env="production",
+        admin_api_token="a" * 48,
+        metrics_bearer_token="",
+        allowed_hosts=["testserver"],
+    )
+    application = create_app(
+        settings=settings,
+        provider=FakeProvider(),
+        rate_limiter=FakeRateLimiter(),
+    )
+
+    with TestClient(application) as test_client:
+        response = test_client.get(
+            "/metrics",
+            headers={"Authorization": f"Bearer {settings.admin_api_token.get_secret_value()}"},
+        )
+
+    assert response.status_code == 200
