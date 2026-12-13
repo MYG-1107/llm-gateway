@@ -18,7 +18,7 @@ async def liveness() -> dict[str, str]:
 async def readiness(
     service: ChatCompletionService = Depends(get_chat_service),
 ) -> dict[str, str]:
-    """Indicate whether the configured provider can accept requests."""
+    """Indicate whether the configured default provider can accept requests."""
     if not service.is_ready:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
