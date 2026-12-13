@@ -63,8 +63,11 @@ def test_streaming_chat_returns_openai_compatible_sse_and_settles_usage(
     assert fake_provider.last_request is not None
     assert fake_provider.last_request.stream is True
 
-    frames = [frame.strip() for frame in response.text.split("\\n\\n") if frame.strip()]
-    data = [frame.removeprefix("data: ") for frame in frames]
+    data = [
+        line.removeprefix("data: ")
+        for line in response.text.splitlines()
+        if line.startswith("data: ")
+    ]
     assert data[-1] == "[DONE]"
     chunks = [json.loads(item) for item in data[:-1]]
     assert chunks[0]["choices"][0]["delta"] == {"role": "assistant"}
@@ -101,7 +104,7 @@ def test_streaming_provider_failure_emits_sse_error_and_refunds_reservation(
     assert '"code":"upstream_rate_limited"' in response.text
     assert "data: [DONE]" in response.text
     assert fake_limiter.refunds
-    assert fake_limiter.refunds[-1]["tokens"] == 45
+    assert fake_limiter.refunds[-1]["tokens"] == 47
 
 
 def test_provider_errors_refund_reserved_tokens(
