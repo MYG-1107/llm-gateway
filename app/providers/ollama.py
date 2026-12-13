@@ -191,7 +191,10 @@ class OllamaProvider:
                 raise ProviderUnavailableError() from exc
             raise ProviderRequestError() from exc
         except (httpx.RequestError, ValueError) as exc:
-            logger.warning("Ollama streaming connection or response failure (%s)", type(exc).__name__)
+            logger.warning(
+                "Ollama streaming connection or response failure (%s)",
+                type(exc).__name__,
+            )
             raise ProviderUnavailableError() from exc
 
     async def aclose(self) -> None:
