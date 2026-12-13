@@ -94,7 +94,7 @@ healthy and the LLM Gateway Overview dashboard receives samples.
 ## 4. Release and rollback
 
 CI validates lint, migrations, tests, dependency vulnerabilities, Docker build, and Compose
-configuration for every pull request. Pushing a version tag such as `v0.7.0` builds and publishes
+configuration for every pull request. Pushing a version tag such as `v0.8.0` builds and publishes
 the container image to GitHub Container Registry.
 
 For a production release:
@@ -162,5 +162,7 @@ chat load against production without an approved change window and budget.
 - [ ] PostgreSQL backup, restore, and retention checks are complete.
 - [ ] Migration is a single release step before application rollout.
 - [ ] Provider/model prices and team budgets are verified.
+- [ ] The configured routing strategy is understood; latency EWMA is per process and resets on restart.
+- [ ] Any live evaluation uses synthetic data, active prices, an explicit `--live` flag, and a reviewed spend ceiling.
 - [ ] Health checks, alerts, traces, metrics, and Grafana dashboards have been tested.
 - [ ] Load testing was run against a staging environment with an explicit budget.
