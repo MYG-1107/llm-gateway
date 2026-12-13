@@ -430,6 +430,8 @@ class ChatCompletionService:
                                     model=chunk.model or route.model,
                                     provider=route.provider,
                                 )
+                            if not received_usage:
+                                raise ProviderUnavailableError()
                         except ProviderError as exc:
                             span.set_status(Status(StatusCode.ERROR, exc.error_code))
                             span.add_event("provider.stream.failure", {"error.code": exc.error_code})
