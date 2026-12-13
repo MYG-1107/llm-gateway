@@ -367,6 +367,20 @@ class ChatCompletionService:
                 {
                     "provider": name,
                     "configured": provider.is_configured,
+                    "observed_latency_ewma_ms": (
+                        round(
+                            self._latency_ewma_ms[(name, self.default_models[name])],
+                            2,
+                        )
+                        if name in self.default_models
+                        and (name, self.default_models[name]) in self._latency_ewma_ms
+                        else None
+                    ),
+                    "latency_samples": (
+                        self._latency_samples.get((name, self.default_models[name]), 0)
+                        if name in self.default_models
+                        else 0
+                    ),
                     "circuit": states.get(name, {"state": "closed", "failure_count": 0}),
                 }
                 for name, provider in self.providers.items()
