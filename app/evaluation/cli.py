@@ -33,7 +33,9 @@ PROVIDER_TYPES = {
 def parse_candidate(value: str) -> tuple[str, str]:
     provider, separator, model = value.partition(":")
     if not separator or provider not in PROVIDER_TYPES or not model.strip():
-        raise argparse.ArgumentTypeError("candidate must be provider:model using openai, anthropic, or ollama.")
+        raise argparse.ArgumentTypeError(
+            "candidate must be provider:model using openai, anthropic, or ollama."
+        )
     return provider, model.strip()
 
 
@@ -73,7 +75,9 @@ def build_parser() -> argparse.ArgumentParser:
 
 async def async_main(args: argparse.Namespace) -> int:
     if not args.live:
-        raise ValueError("No provider calls were made. Pass --live to explicitly authorize evaluation calls.")
+        raise ValueError(
+            "No provider calls were made. Pass --live to explicitly authorize evaluation calls."
+        )
     if not 1 <= args.max_samples <= 100:
         raise ValueError("--max-samples must be between 1 and 100.")
     if not 1 <= args.max_output_tokens <= 1024:
@@ -115,8 +119,12 @@ async def async_main(args: argparse.Namespace) -> int:
         EvaluationCandidate(
             provider=provider,
             model=model,
-            input_price_per_million_usd=Decimal(prices[(provider, model)].input_price_per_million_usd),
-            output_price_per_million_usd=Decimal(prices[(provider, model)].output_price_per_million_usd),
+            input_price_per_million_usd=Decimal(
+                prices[(provider, model)].input_price_per_million_usd
+            ),
+            output_price_per_million_usd=Decimal(
+                prices[(provider, model)].output_price_per_million_usd
+            ),
         )
         for provider, model in args.candidate
     ]
