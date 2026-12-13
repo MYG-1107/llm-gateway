@@ -3,7 +3,7 @@
 from datetime import datetime, timezone
 from uuid import uuid4
 
-from sqlalchemy import Boolean, DateTime, ForeignKey, Index, Integer, String
+from sqlalchemy import Boolean, DateTime, ForeignKey, Index, Integer, Numeric, String
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 
 
@@ -23,6 +23,8 @@ class Team(Base):
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     requests_per_minute: Mapped[int] = mapped_column(Integer, default=60, nullable=False)
     tokens_per_minute: Mapped[int] = mapped_column(Integer, default=60000, nullable=False)
+    daily_budget_usd: Mapped[object | None] = mapped_column(Numeric(14, 6), nullable=True)
+    monthly_budget_usd: Mapped[object | None] = mapped_column(Numeric(14, 6), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
 
     api_keys: Mapped[list["ApiKey"]] = relationship(
