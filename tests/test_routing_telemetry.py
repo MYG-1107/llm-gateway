@@ -48,6 +48,13 @@ def test_observations_expire_after_configured_ttl(monkeypatch) -> None:
         current_time[0] += 61
         assert await telemetry.snapshot("openai", "gpt-test") is None
 
+        # A new observation after expiry starts a fresh window instead of inheriting old EWMA.
+        await telemetry.record_failure("openai", "gpt-test")
+        refreshed = await telemetry.snapshot("openai", "gpt-test")
+        assert refreshed is not None
+        assert refreshed["attempts"] == 1
+        assert refreshed["failure_rate"] == pytest.approx(1.0)
+
     asyncio.run(run())
 
 
@@ -66,6 +73,25 @@ def test_telemetry_rejects_invalid_configuration() -> None:
         RoutingTelemetry(failure_ewma_alpha=1.1)
     with pytest.raises(ValueError):
         RoutingTelemetry(observation_ttl_seconds=0)
+
+
+def test_redis_errors_fall_back_to_worker_local_observations() -> None:
+    class UnavailableRedis:
+        async def eval(self, *_args):
+            raise ConnectionError("Redis is unavailable")
+
+        async def hgetall(self, *_args):
+            raise ConnectionError("Redis is unavailable")
+
+    async def run() -> None:
+        telemetry = RoutingTelemetry(UnavailableRedis())
+        await telemetry.record_success("openai", "gpt-test", 0.080)
+        snapshot = await telemetry.snapshot("openai", "gpt-test")
+        assert snapshot is not None
+        assert snapshot["latency_ewma_ms"] == pytest.approx(80.0)
+        assert telemetry.storage_scope == "redis_shared_with_worker_local_fallback"
+
+    asyncio.run(run())
 
 
 @pytest.mark.skipif(
