@@ -17,6 +17,11 @@ def _request(response_format: dict | None = STRUCTURED_RESPONSE_FORMAT) -> ChatC
     )
 
 
+def test_response_format_serializes_with_provider_schema_aliases() -> None:
+    parsed = JSONSchemaResponseFormat.model_validate(STRUCTURED_RESPONSE_FORMAT)
+    assert parsed.model_dump(by_alias=True, exclude_none=True) == STRUCTURED_RESPONSE_FORMAT
+
+
 def test_portable_json_schema_response_format_is_accepted() -> None:
     response_format = JSONSchemaResponseFormat.model_validate(STRUCTURED_RESPONSE_FORMAT)
     assert response_format.type == "json_schema"
