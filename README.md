@@ -74,15 +74,18 @@ Ordered Provider Router
 ## Run with Docker Compose
 
 1. Copy .env.example to .env.
-2. Set a long random ADMIN_API_TOKEN; add provider credentials for the models you will use.
-3. Start the stack:
+2. Set unique values for POSTGRES_PASSWORD, ADMIN_API_TOKEN (at least 32 random characters),
+   and GRAFANA_ADMIN_PASSWORD; add provider credentials and current model pricing.
+3. For production, set APP_ENV=production and replace ALLOWED_HOSTS with the exact public hostnames.
+   Enable HSTS only after HTTPS is enforced by the reverse proxy.
+4. Start the stack:
 
    ~~~bash
    docker compose up --build
    ~~~
 
-Docker Compose starts PostgreSQL, Redis, the gateway, Prometheus, and Grafana. The gateway
-container runs Alembic migrations before starting Uvicorn. The API is available at
+Docker Compose starts PostgreSQL, Redis, a one-shot migration service, the gateway, Prometheus,
+and Grafana. The migration service applies Alembic changes once before the gateway starts. The API is available at
 http://localhost:8000 and its interactive documentation at http://localhost:8000/docs.
 Prometheus is available at http://localhost:9090 and Grafana at http://localhost:3000. Set a
 strong GRAFANA_ADMIN_PASSWORD before exposing Grafana beyond localhost.
