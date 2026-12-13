@@ -89,7 +89,8 @@ async def async_main(args: argparse.Namespace) -> int:
     settings = Settings()
     providers = {}
     for provider_name, _ in args.candidate:
-        providers.setdefault(provider_name, PROVIDER_TYPES[provider_name](settings))
+        if provider_name not in providers:
+            providers[provider_name] = PROVIDER_TYPES[provider_name](settings)
     for provider_name, provider in providers.items():
         if not provider.is_configured:
             raise ValueError(f"The {provider_name} provider is not configured.")
