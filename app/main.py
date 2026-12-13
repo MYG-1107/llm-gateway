@@ -101,6 +101,8 @@ def create_app(
         recovery_timeout_seconds=app_settings.circuit_breaker_recovery_seconds,
     )
     gateway_metrics = GatewayMetrics()
+    for provider_name in provider_registry:
+        gateway_metrics.set_circuit_state(provider_name, "closed")
     tracer_provider = create_tracer_provider(app_settings)
 
     service = ChatCompletionService(
