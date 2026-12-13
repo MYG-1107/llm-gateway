@@ -120,7 +120,9 @@ def create_app(
     application.state.chat_service = service
     application.state.session_factory = actual_session_factory
     application.state.rate_limiter = actual_rate_limiter
-    application.state.billing_service = UsageBillingService()
+    application.state.billing_service = UsageBillingService(
+        reservation_ttl_seconds=app_settings.budget_reservation_ttl_seconds
+    )
 
     @application.exception_handler(ProviderError)
     async def handle_provider_error(
