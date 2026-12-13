@@ -2,7 +2,7 @@
 
 from typing import Literal
 
-from pydantic import Field, SecretStr
+from pydantic import Field, SecretStr, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -19,6 +19,9 @@ class Settings(BaseSettings):
     app_name: str = "LLM Gateway"
     app_env: str = "development"
     log_level: str = "INFO"
+    allowed_hosts: list[str] = Field(default_factory=lambda: ["*"])
+    max_request_body_bytes: int = Field(default=1_048_576, ge=1024, le=10_485_760)
+    hsts_enabled: bool = False
 
     otel_service_name: str = Field(default="llm-gateway", min_length=1, max_length=120)
     otel_exporter_otlp_endpoint: str | None = None
@@ -54,6 +57,27 @@ class Settings(BaseSettings):
     redis_url: str = "redis://localhost:6379/0"
     redis_key_prefix: str = "llm-gateway"
     admin_api_token: SecretStr | None = None
+
+
+    @model_validator(mode="after")
+    def validate_production_security(self) -> "Settings":
+        """Require explicit host and strong secret configuration in production."""
+        if self.app_env.strip().lower() == "production":
+            if not self.admin_api_token:
+                raise ValueError("ADMIN_API_TOKEN is required in production.")
+            if len(self.admin_api_token.get_secret_value()) < 32:
+                raise ValueError("ADMIN_API_TOKEN must contain at least 32 characters.")
+            if not self.allowed_hosts or "*" in self.allowed_hosts:
+                raise ValueError(
+                    "ALLOWED_HOSTS must list explicit hostnames in production."
+                )
+            if self.metrics_bearer_token and len(
+                self.metrics_bearer_token.get_secret_value()
+            ) < 32:
+                raise ValueError(
+                    "METRICS_BEARER_TOKEN must contain at least 32 characters."
+                )
+        return self
 
     @property
     def has_openai_credentials(self) -> bool:
