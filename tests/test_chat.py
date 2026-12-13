@@ -71,6 +71,8 @@ def test_streaming_chat_returns_openai_compatible_sse_and_settles_usage(
     ]
     assert data[-1] == "[DONE]"
     chunks = [json.loads(item) for item in data[:-1]]
+    assert len({chunk["id"] for chunk in chunks}) == 1
+    assert len({chunk["model"] for chunk in chunks}) == 1
     assert chunks[0]["choices"][0]["delta"] == {"role": "assistant"}
     assert "".join(
         chunk["choices"][0]["delta"].get("content", "")
