@@ -41,3 +41,18 @@ def test_redis_allows_only_one_half_open_probe() -> None:
             await redis.aclose()
 
     asyncio.run(run())
+
+
+def test_in_memory_breaker_allows_only_one_concurrent_half_open_probe() -> None:
+    async def run() -> None:
+        breaker = CircuitBreakerRegistry(
+            failure_threshold=1,
+            recovery_timeout_seconds=0,
+        )
+        await breaker.record_failure("openai")
+        probes = await asyncio.gather(
+            *(breaker.allow_request("openai") for _ in range(16))
+        )
+        assert sum(probes) == 1
+
+    asyncio.run(run())
