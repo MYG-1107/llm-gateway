@@ -2,8 +2,12 @@
 
 import asyncio
 import random
+import time
 from dataclasses import dataclass
 
+from opentelemetry.trace import Status, StatusCode, Tracer, get_tracer
+
+from app.observability.metrics import GatewayMetrics
 from app.providers.base import ChatCompletionProvider
 from app.providers.errors import (
     ProviderCircuitOpenError,
@@ -50,6 +54,8 @@ class ChatCompletionService:
         retry_base_seconds: float = 0.25,
         retry_max_seconds: float = 2.0,
         circuit_breaker: CircuitBreakerRegistry | None = None,
+        metrics: GatewayMetrics | None = None,
+        tracer: Tracer | None = None,
     ) -> None:
         registry = providers or ({provider.name: provider} if provider else {})
         if not registry:
@@ -75,6 +81,8 @@ class ChatCompletionService:
         self.retry_base_seconds = retry_base_seconds
         self.retry_max_seconds = retry_max_seconds
         self.circuit_breaker = circuit_breaker or CircuitBreakerRegistry()
+        self.metrics = metrics
+        self.tracer = tracer or get_tracer("llm_gateway.providers")
 
     @property
     def is_ready(self) -> bool:
@@ -134,49 +142,113 @@ class ChatCompletionService:
         )
         return base * random.uniform(0.75, 1.25) if base else 0.0
 
+    async def _publish_circuit_state(self, provider: str) -> None:
+        """Refresh the bounded-cardinality Prometheus circuit-state gauge."""
+        if self.metrics is None:
+            return
+        snapshot = await self.circuit_breaker.snapshot([provider])
+        self.metrics.set_circuit_state(
+            provider,
+            snapshot.get(provider, {}).get("state", "unknown"),
+        )
+
     async def complete_with_route(
         self,
         request: ChatCompletionRequest,
     ) -> ChatCompletionOutcome:
-        """Execute a route and report the actual provider/model used."""
+        """Execute a route with traced attempts and provider-level metrics."""
         routes = self.resolve_routes(request)
         attempts = 0
         last_transient_error: ProviderError | None = None
+        last_attempted_provider: str | None = None
 
-        for route in routes:
+        for route_index, route in enumerate(routes):
             provider = self.providers[route.provider]
             if not await self.circuit_breaker.allow_request(route.provider):
+                await self._publish_circuit_state(route.provider)
                 continue
+
+            if route_index > 0 and self.metrics is not None:
+                self.metrics.record_fallback(
+                    last_attempted_provider or routes[route_index - 1].provider,
+                    route.provider,
+                )
 
             normalized_request = request.model_copy(
                 update={"provider": None, "model": route.model}
             )
             for retry_index in range(self.max_retries + 1):
                 attempts += 1
+                last_attempted_provider = route.provider
+                if self.metrics is not None:
+                    self.metrics.provider_attempt_started(route.provider)
+
+                started_at = time.perf_counter()
                 try:
-                    response = await provider.complete(normalized_request)
+                    with self.tracer.start_as_current_span(
+                        "llm.provider.attempt"
+                    ) as span:
+                        span.set_attribute("llm.provider", route.provider)
+                        span.set_attribute("llm.model", route.model)
+                        span.set_attribute("llm.provider.attempt", attempts)
+                        response = await provider.complete(normalized_request)
+                        span.set_status(Status(StatusCode.OK))
+                except (ProviderRateLimitError, ProviderUnavailableError) as exc:
+                    duration = time.perf_counter() - started_at
+                    if self.metrics is not None:
+                        self.metrics.provider_attempt_finished(
+                            provider=route.provider,
+                            duration_seconds=duration,
+                            error_code=exc.error_code,
+                        )
+                    last_transient_error = exc
+                    await self.circuit_breaker.record_failure(route.provider)
+                    await self._publish_circuit_state(route.provider)
+                    if retry_index < self.max_retries:
+                        if self.metrics is not None:
+                            self.metrics.record_retry(route.provider)
+                        delay = self._retry_delay(retry_index)
+                        if delay:
+                            await asyncio.sleep(delay)
+                        continue
+                    break
+                except ProviderError as exc:
+                    duration = time.perf_counter() - started_at
+                    if self.metrics is not None:
+                        self.metrics.provider_attempt_finished(
+                            provider=route.provider,
+                            duration_seconds=duration,
+                            error_code=exc.error_code,
+                        )
+                    await self.circuit_breaker.release_probe(route.provider)
+                    await self._publish_circuit_state(route.provider)
+                    raise
+                except Exception:
+                    duration = time.perf_counter() - started_at
+                    if self.metrics is not None:
+                        self.metrics.provider_attempt_finished(
+                            provider=route.provider,
+                            duration_seconds=duration,
+                            error_code="provider_unexpected_error",
+                        )
+                    await self.circuit_breaker.release_probe(route.provider)
+                    await self._publish_circuit_state(route.provider)
+                    raise
+                else:
+                    duration = time.perf_counter() - started_at
+                    if self.metrics is not None:
+                        self.metrics.provider_attempt_finished(
+                            provider=route.provider,
+                            duration_seconds=duration,
+                        )
                     await self.circuit_breaker.record_success(route.provider)
+                    await self._publish_circuit_state(route.provider)
                     return ChatCompletionOutcome(
                         response=response,
                         provider=route.provider,
                         model=route.model,
                         attempts=attempts,
                     )
-                except (ProviderRateLimitError, ProviderUnavailableError) as exc:
-                    last_transient_error = exc
-                    await self.circuit_breaker.record_failure(route.provider)
-                    if retry_index < self.max_retries:
-                        delay = self._retry_delay(retry_index)
-                        if delay:
-                            await asyncio.sleep(delay)
-                        continue
-                    break
-                except ProviderError:
-                    await self.circuit_breaker.release_probe(route.provider)
-                    raise
-                except Exception:
-                    await self.circuit_breaker.release_probe(route.provider)
-                    raise
 
         if last_transient_error is not None:
             raise last_transient_error
