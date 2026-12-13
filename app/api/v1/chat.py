@@ -218,11 +218,11 @@ async def create_chat_completion(
             try:
                 async for event in service.stream_with_route(effective_payload, routes=routes):
                     actual_provider = event.provider or actual_provider
-                    response_model = event.model or response_model
-                    response_id = event.response_id or response_id
-                    created = event.created or created
 
                     if not emitted_anything:
+                        response_model = event.model or response_model
+                        response_id = event.response_id or response_id
+                        created = event.created or created
                         emitted_anything = True
                         yield encode_chunk(delta={"role": "assistant"})
 
