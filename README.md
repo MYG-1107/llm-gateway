@@ -4,14 +4,15 @@ A multi-provider LLM gateway built with FastAPI. It provides one normalized chat
 API for OpenAI, Anthropic Claude, and Ollama, with team API-key authentication, distributed
 request/token quotas, persistent usage accounting, and daily/monthly spending budgets.
 
-> **Status:** Phase 8 is implemented; Phase 9 is in review. The gateway includes provider adapters,
-> team authentication, Redis quotas, budgets, provider failover, circuit breakers, OpenTelemetry,
-> Prometheus, Grafana, production hardening, evaluation, and distributed routing telemetry.
+> **Status:** Phases 1–10 are implemented; Phase 11 is in review. The gateway includes provider
+> adapters, team authentication, Redis quotas, budgets, provider failover, circuit breakers,
+> observability, streaming, evaluation, distributed routing, and structured JSON outputs.
 
 ## Features
 
 - Shared provider interface for OpenAI, Anthropic, and Ollama.
 - Normalized FastAPI chat-completions endpoint with OpenAI-compatible Server-Sent Events (SSE) streaming.
+- Provider-neutral JSON Schema response formatting for OpenAI, Anthropic, and Ollama, including streaming requests.
 - Persisted teams and API-key records; only SHA-256 API-key digests are stored.
 - Admin-token-protected team, key, pricing, budget, and usage-report endpoints.
 - Atomic Redis Lua token buckets for per-team request/minute and token/minute limits.
@@ -284,6 +285,50 @@ joining partial output from different providers. Client disconnects cancel the u
 mark the usage request failed. A stream interrupted before final usage cannot be reconciled to an
 exact provider token count; the gateway releases its reservation and records the failure.
 
+### Structured JSON outputs
+
+Pass a `response_format` object with `type: "json_schema"` to request provider-native structured
+outputs. The response remains in `choices[0].message.content` as JSON text.
+
+~~~json
+{
+  "messages": [
+    {"role": "user", "content": "Extract a person's name and age from this text: Ada Lovelace, age 36."}
+  ],
+  "response_format": {
+    "type": "json_schema",
+    "json_schema": {
+      "name": "person_record",
+      "description": "A normalized person record.",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "name": {"type": "string"},
+          "age": {"type": "integer"}
+        },
+        "required": ["name", "age"],
+        "additionalProperties": false
+      }
+    }
+  },
+  "max_tokens": 128
+}
+~~~
+
+The gateway maps this common request to OpenAI's `response_format`, Anthropic's
+`output_config.format`, and Ollama's `format` field. The same setting is forwarded for streaming
+requests. Provider/model support still matters: Ollama schema adherence depends on the selected
+model and runtime, and each provider may reject schema keywords it does not support.
+
+For portable strict mode, the root schema must be an object; every object must set
+`additionalProperties: false`; and every declared property must be listed in `required`.
+Only local JSON Schema references are accepted. Schema nesting is limited to 32 levels and
+2048 nodes. These checks reduce portability surprises but do not guarantee that every possible
+JSON Schema keyword is accepted by every provider.
+
+The schema definition is included in prompt token and budget estimates before provider calls.
+Final accounting still uses provider-reported token usage. The gateway forwards the schema to
+the provider; it does not independently parse or revalidate the model's returned JSON.
 
 
 ## Provider routing and resilience
@@ -601,7 +646,8 @@ charges.
    and deployment documentation. Implemented.
 8. **Phase 8 — Evaluation and optimization:** JSONL evaluation, heuristic quality metrics, cost-aware routing, and latency-aware routing. Implemented.
 9. **Phase 9 — Distributed routing intelligence:** shared latency/failure telemetry, circuit-aware route ordering, stale-observation expiry, and admin diagnostics. Implemented.
-10. **Phase 10 — Streaming chat completions:** provider streaming for OpenAI, Anthropic, and Ollama; OpenAI-compatible SSE; usage reconciliation and stream-safe failover. In review.
+10. **Phase 10 — Streaming chat completions:** provider streaming for OpenAI, Anthropic, and Ollama; OpenAI-compatible SSE; usage reconciliation and stream-safe failover. Implemented.
+11. **Phase 11 — Structured JSON outputs:** provider-neutral JSON Schema requests mapped to native OpenAI, Anthropic, and Ollama structured-output APIs, including streaming and cost-aware schema reservations. In review.
 
 ## Security boundary
 
