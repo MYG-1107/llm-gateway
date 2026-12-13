@@ -7,10 +7,14 @@ TOKENS_PER_MILLION = Decimal("1000000")
 
 
 def estimate_input_tokens(messages: list, bytes_per_token: int = 4) -> int:
-    """Conservative prompt estimate; deliberately not represented as exact tokenization."""
+    """Reserve UTF-8 prompt bytes plus message overhead as an upper-bound estimate.
+
+    This is intentionally more conservative than a tokenizer approximation. Actual
+    provider-reported token counts are used during settlement and unused budget is refunded.
+    """
     prompt_bytes = sum(len(message.content.encode("utf-8")) for message in messages)
     message_overhead = 4 * len(messages)
-    return max(1, (prompt_bytes + bytes_per_token - 1) // bytes_per_token + message_overhead)
+    return max(1, prompt_bytes + message_overhead)
 
 
 def calculate_cost(
