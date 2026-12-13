@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "llm-gateway"
-version = "0.1.0"
+version = "0.2.0"
 description = "A multi-provider LLM gateway with a normalized API and production-minded foundations."
 readme = "README.md"
 requires-python = ">=3.11"
@@ -14,6 +14,7 @@ dependencies = [
     "pydantic>=2.7,<3.0",
     "pydantic-settings>=2.2,<3.0",
     "openai>=1.30,<3.0",
+    "anthropic>=0.40,<1.0",
     "httpx>=0.27,<1.0",
 ]
 
