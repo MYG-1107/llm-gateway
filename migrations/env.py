@@ -8,6 +8,7 @@ from sqlalchemy import pool
 from sqlalchemy.ext.asyncio import async_engine_from_config
 
 from app.config import Settings
+from app.billing import models as billing_models  # noqa: F401
 from app.tenancy.models import Base
 
 config = context.config
