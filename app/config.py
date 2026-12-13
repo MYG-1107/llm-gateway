@@ -23,6 +23,7 @@ class Settings(BaseSettings):
     default_provider: Literal["openai", "anthropic", "ollama"] = "openai"
     provider_timeout_seconds: float = Field(default=30.0, gt=0, le=300)
     default_completion_max_tokens: int = Field(default=1024, gt=0, le=32768)
+    budget_reservation_ttl_seconds: int = Field(default=600, gt=0, le=86400)
 
     openai_api_key: SecretStr | None = None
     openai_model: str = Field(default="gpt-4o-mini", min_length=1)
