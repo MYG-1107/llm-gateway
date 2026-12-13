@@ -96,6 +96,64 @@ def test_evaluation_runner_reports_metrics_without_prompts_or_responses() -> Non
     assert "deterministic test response" not in json.dumps(report)
 
 
+def test_reported_overrun_stops_later_provider_calls() -> None:
+    from tests.fakes import FakeProvider
+    from app.schemas import TokenUsage
+
+    class HighUsageProvider(FakeProvider):
+        def __init__(self) -> None:
+            super().__init__()
+            self.calls = 0
+
+        async def complete(self, request):
+            self.calls += 1
+            response = await super().complete(request)
+            return response.model_copy(
+                update={
+                    "usage": TokenUsage(
+                        prompt_tokens=1_000_000,
+                        completion_tokens=1_000_000,
+                        total_tokens=2_000_000,
+                    )
+                }
+            )
+
+    provider = HighUsageProvider()
+    candidates = [
+        EvaluationCandidate(
+            provider="openai",
+            model="first-model",
+            input_price_per_million_usd=Decimal("1"),
+            output_price_per_million_usd=Decimal("1"),
+        ),
+        EvaluationCandidate(
+            provider="openai",
+            model="second-model",
+            input_price_per_million_usd=Decimal("1"),
+            output_price_per_million_usd=Decimal("1"),
+        ),
+    ]
+    runner = EvaluationRunner(
+        providers={"openai": provider},
+        candidates=candidates,
+        max_output_tokens=1,
+    )
+    sample = EvaluationSample(
+        sample_id="sample-1",
+        prompt="A tiny prompt.",
+        expected_keywords=("deterministic",),
+    )
+
+    report = asyncio.run(
+        runner.run([sample], max_estimated_cost_usd=Decimal("0.001"))
+    )
+
+    assert provider.calls == 1
+    assert report["budget_stopped_early"] is True
+    assert report["candidates"][1]["summary"]["skipped_count"] == 1
+    assert Decimal(report["actual_reported_cost_usd"]) > Decimal("0.001")
+
+
 def test_cost_ceiling_is_checked_before_any_provider_call() -> None:
     provider = FakeProvider()
     candidate = EvaluationCandidate(
