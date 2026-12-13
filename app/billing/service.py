@@ -1,7 +1,7 @@
 """Transactional usage accounting and daily/monthly budget reservations."""
 
 from dataclasses import dataclass
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from uuid import uuid4
 
@@ -33,6 +33,9 @@ class UsageBillingService:
     PostgreSQL. Daily and monthly window balances are updated in the same transaction.
     """
 
+    def __init__(self, reservation_ttl_seconds: int = 600) -> None:
+        self._reservation_ttl_seconds = reservation_ttl_seconds
+
     async def _get_window(
         self,
         session: AsyncSession,
@@ -62,6 +65,47 @@ class UsageBillingService:
             await session.flush()
         return window
 
+    async def _release_expired_reservations(
+        self,
+        session: AsyncSession,
+        *,
+        team_id: str,
+        now: datetime,
+    ) -> None:
+        """Recover budget held by requests whose worker did not settle before its TTL."""
+        expired_rows = await session.scalars(
+            select(UsageRecord)
+            .where(
+                UsageRecord.team_id == team_id,
+                UsageRecord.status == "pending",
+                UsageRecord.reservation_expires_at <= now,
+            )
+            .with_for_update()
+        )
+        for usage in expired_rows:
+            daily = await self._get_window(
+                session,
+                team_id=team_id,
+                period_type="daily",
+                period_start=usage.daily_period_start,
+            )
+            monthly = await self._get_window(
+                session,
+                team_id=team_id,
+                period_type="monthly",
+                period_start=usage.monthly_period_start,
+            )
+            reserved_cost = Decimal(usage.reserved_cost_usd)
+            daily.reserved_amount_usd = max(
+                ZERO, Decimal(daily.reserved_amount_usd) - reserved_cost
+            )
+            monthly.reserved_amount_usd = max(
+                ZERO, Decimal(monthly.reserved_amount_usd) - reserved_cost
+            )
+            usage.status = "failed"
+            usage.error_code = "reservation_expired"
+            usage.completed_at = now
+
     async def reserve(
         self,
         session: AsyncSession,
@@ -82,6 +126,12 @@ class UsageBillingService:
         )
         if team is None or not team.is_active:
             raise TeamBudgetExceeded("The team is unavailable for billing.")
+
+        await self._release_expired_reservations(
+            session,
+            team_id=team_id,
+            now=now,
+        )
 
         pricing = await session.scalar(
             select(ModelPricing).where(
@@ -145,6 +195,9 @@ class UsageBillingService:
             daily_period_start=day_start,
             monthly_period_start=month_start,
             created_at=now,
+            reservation_expires_at=now + timedelta(
+                seconds=self._reservation_ttl_seconds
+            ),
         )
         session.add(usage)
         await session.commit()
