@@ -1,7 +1,5 @@
 """Atomic per-team request and token token-bucket limiter backed by Redis."""
 
-import math
-
 from redis.asyncio import Redis
 
 from app.rate_limiting.base import RateLimitDecision
