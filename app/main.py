@@ -219,14 +219,15 @@ def create_app(
     @application.get("/metrics", include_in_schema=False)
     async def prometheus_metrics(request: Request) -> Response:
         """Expose metrics only to a configured scrape/admin bearer token."""
-        expected = (
-            app_settings.metrics_bearer_token.get_secret_value()
+        configured_metrics_token = (
+            app_settings.metrics_bearer_token.get_secret_value().strip()
             if app_settings.metrics_bearer_token
-            else (
-                app_settings.admin_api_token.get_secret_value()
-                if app_settings.admin_api_token
-                else ""
-            )
+            else ""
+        )
+        expected = configured_metrics_token or (
+            app_settings.admin_api_token.get_secret_value()
+            if app_settings.admin_api_token
+            else ""
         )
         if not expected:
             raise HTTPException(
