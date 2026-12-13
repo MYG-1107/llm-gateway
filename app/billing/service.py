@@ -115,8 +115,9 @@ class UsageBillingService:
         model: str,
         estimated_input_tokens: int,
         max_output_tokens: int,
+        routing_candidates: list[tuple[str, str]] | None = None,
     ) -> UsageReservation:
-        """Atomically reserve both budget periods and persist a pending usage record."""
+        """Reserve the highest priced configured route and persist all price snapshots."""
         now = datetime.now(timezone.utc)
         day_start = now.date()
         month_start = day_start.replace(day=1)
@@ -133,24 +134,51 @@ class UsageBillingService:
             now=now,
         )
 
-        pricing = await session.scalar(
-            select(ModelPricing).where(
-                ModelPricing.provider == provider,
-                ModelPricing.model == model,
-                ModelPricing.is_active.is_(True),
-            )
-        )
-        if pricing is None:
-            raise ModelPricingNotConfigured()
+        candidate_pairs = list(dict.fromkeys(routing_candidates or [(provider, model)]))
+        if (provider, model) not in candidate_pairs:
+            candidate_pairs.insert(0, (provider, model))
 
-        input_rate = Decimal(pricing.input_price_per_million_usd)
-        output_rate = Decimal(pricing.output_price_per_million_usd)
-        reserved_cost = calculate_cost(
-            prompt_tokens=estimated_input_tokens,
-            completion_tokens=max_output_tokens,
-            input_price_per_million_usd=input_rate,
-            output_price_per_million_usd=output_rate,
-        )
+        price_snapshots: list[dict[str, str]] = []
+        candidate_costs: list[Decimal] = []
+        primary_input_rate: Decimal | None = None
+        primary_output_rate: Decimal | None = None
+
+        for candidate_provider, candidate_model in candidate_pairs:
+            pricing = await session.scalar(
+                select(ModelPricing).where(
+                    ModelPricing.provider == candidate_provider,
+                    ModelPricing.model == candidate_model,
+                    ModelPricing.is_active.is_(True),
+                )
+            )
+            if pricing is None:
+                raise ModelPricingNotConfigured()
+
+            input_rate = Decimal(pricing.input_price_per_million_usd)
+            output_rate = Decimal(pricing.output_price_per_million_usd)
+            price_snapshots.append(
+                {
+                    "provider": candidate_provider,
+                    "model": candidate_model,
+                    "input_price_per_million_usd": str(input_rate),
+                    "output_price_per_million_usd": str(output_rate),
+                }
+            )
+            candidate_costs.append(
+                calculate_cost(
+                    prompt_tokens=estimated_input_tokens,
+                    completion_tokens=max_output_tokens,
+                    input_price_per_million_usd=input_rate,
+                    output_price_per_million_usd=output_rate,
+                )
+            )
+            if (candidate_provider, candidate_model) == (provider, model):
+                primary_input_rate = input_rate
+                primary_output_rate = output_rate
+
+        if primary_input_rate is None or primary_output_rate is None:
+            raise ModelPricingNotConfigured()
+        reserved_cost = max(candidate_costs, default=ZERO)
 
         daily = await self._get_window(
             session,
@@ -188,10 +216,11 @@ class UsageBillingService:
             status="pending",
             prompt_tokens=0,
             completion_tokens=0,
-            input_price_per_million_usd=input_rate,
-            output_price_per_million_usd=output_rate,
+            input_price_per_million_usd=primary_input_rate,
+            output_price_per_million_usd=primary_output_rate,
             reserved_cost_usd=reserved_cost,
             actual_cost_usd=ZERO,
+            route_pricing_snapshot=price_snapshots,
             daily_period_start=day_start,
             monthly_period_start=month_start,
             created_at=now,
@@ -218,14 +247,36 @@ class UsageBillingService:
         prompt_tokens: int,
         completion_tokens: int,
         latency_ms: int,
+        provider: str | None = None,
+        model: str | None = None,
     ) -> Decimal:
-        """Move the reservation into actual spend and record final provider usage."""
+        """Settle actual usage using the saved price of the provider that served it."""
         usage, daily, monthly = await self._load_pending(session, reservation)
+        actual_provider = provider or usage.provider
+        actual_model = model or usage.model
+        snapshots = usage.route_pricing_snapshot or []
+        selected_price = next(
+            (
+                item
+                for item in snapshots
+                if item["provider"] == actual_provider and item["model"] == actual_model
+            ),
+            None,
+        )
+        if selected_price is None:
+            if (actual_provider, actual_model) != (usage.provider, usage.model):
+                raise RuntimeError("Actual provider/model was not included in the reservation.")
+            input_rate = Decimal(usage.input_price_per_million_usd)
+            output_rate = Decimal(usage.output_price_per_million_usd)
+        else:
+            input_rate = Decimal(selected_price["input_price_per_million_usd"])
+            output_rate = Decimal(selected_price["output_price_per_million_usd"])
+
         actual_cost = calculate_cost(
             prompt_tokens=prompt_tokens,
             completion_tokens=completion_tokens,
-            input_price_per_million_usd=Decimal(usage.input_price_per_million_usd),
-            output_price_per_million_usd=Decimal(usage.output_price_per_million_usd),
+            input_price_per_million_usd=input_rate,
+            output_price_per_million_usd=output_rate,
         )
         reserved_cost = Decimal(usage.reserved_cost_usd)
         daily.reserved_amount_usd = max(
@@ -237,6 +288,10 @@ class UsageBillingService:
         daily.spent_amount_usd = Decimal(daily.spent_amount_usd) + actual_cost
         monthly.spent_amount_usd = Decimal(monthly.spent_amount_usd) + actual_cost
 
+        usage.provider = actual_provider
+        usage.model = actual_model
+        usage.input_price_per_million_usd = input_rate
+        usage.output_price_per_million_usd = output_rate
         usage.prompt_tokens = prompt_tokens
         usage.completion_tokens = completion_tokens
         usage.actual_cost_usd = actual_cost
