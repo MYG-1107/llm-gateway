@@ -146,3 +146,13 @@ async def revoke_api_key(
     key_record.is_active = False
     await session.commit()
     return ApiKeyRevokedResponse(id=key_record.id, is_active=key_record.is_active)
+
+
+
+@router.get(
+    "/provider-health",
+    dependencies=[Depends(verify_admin_token)],
+)
+async def provider_health(request: Request) -> dict:
+    """Expose provider configuration and circuit state to administrators."""
+    return await request.app.state.chat_service.provider_health()

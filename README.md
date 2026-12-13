@@ -4,9 +4,9 @@ A multi-provider LLM gateway built with FastAPI. It provides one normalized chat
 API for OpenAI, Anthropic Claude, and Ollama, with team API-key authentication, distributed
 request/token quotas, persistent usage accounting, and daily/monthly spending budgets.
 
-> **Status:** Phase 4. Provider adapters, team authentication, Redis quotas, configurable model
-> pricing, transactional budget reservations, and persistent usage reconciliation are included.
-> Provider fallback, circuit breakers, and observability are planned for later phases.
+> **Status:** Phase 5. The gateway includes provider adapters, team authentication, Redis quotas,
+> configurable model pricing, transactional budgets, provider failover, retries, and circuit breakers.
+> OpenTelemetry and metrics-based observability are planned for Phase 6.
 
 ## Features
 
@@ -20,6 +20,9 @@ request/token quotas, persistent usage accounting, and daily/monthly spending bu
 - Provider-reported token usage reconciliation and reservation refunds.
 - Durable request-level usage history with model/provider, tokens, pricing snapshot, cost, status,
   and latency.
+- Ordered provider fallback, bounded exponential retries, and per-provider circuit breakers.
+- Redis-coordinated circuit state with a single half-open recovery probe across gateway workers.
+- Admin-only provider health diagnostics and fallback-aware budget reservations.
 - Alembic migrations, Docker Compose, automated tests, Ruff, and GitHub Actions.
 
 ## Architecture
@@ -39,11 +42,13 @@ FastAPI Gateway
   |
   +---- Usage and Cost Reconciliation - PostgreSQL
   |
+  +---- Provider Circuit Breakers ------ Redis Lua
+  |
   v
-Provider Registry
-  +---- OpenAI
-  +---- Anthropic
-  +---- Ollama
+Ordered Provider Router
+  +---- Primary Provider
+  +---- Configured Fallback Providers
+  +---- Bounded Retry / Backoff
 ~~~
 
 ## Requirements
@@ -234,8 +239,53 @@ curl -X POST http://localhost:8000/v1/chat/completions \
   }'
 ~~~
 
-The provider field is optional. When omitted, DEFAULT_PROVIDER is selected. Supported
-providers are openai, anthropic, and ollama.
+The provider field is optional. When omitted, DEFAULT_PROVIDER is tried first, followed by the
+ordered FALLBACK_PROVIDERS list. Supported providers are openai, anthropic, and ollama. Supplying
+an explicit provider pins the request to that provider and disables cross-provider failover.
+
+
+## Provider routing and resilience
+
+Failover is opt-in. Configure FALLBACK_PROVIDERS as a JSON array of provider names in priority
+order. For example:
+
+~~~dotenv
+DEFAULT_PROVIDER=openai
+FALLBACK_PROVIDERS=["anthropic","ollama"]
+PROVIDER_RETRY_ATTEMPTS=1
+PROVIDER_RETRY_BASE_SECONDS=0.25
+PROVIDER_RETRY_MAX_SECONDS=2
+CIRCUIT_BREAKER_FAILURE_THRESHOLD=5
+CIRCUIT_BREAKER_RECOVERY_SECONDS=30
+~~~
+
+The primary provider uses its configured default model (or a request-supplied model). Each
+fallback provider uses its own configured default model. Configure an active model-pricing record
+for every provider/model in the route before enabling failover. The gateway fails closed when any
+configured route candidate has no active price.
+
+The gateway retries only transient upstream availability and rate-limit failures. It does not
+retry invalid requests or provider-configuration/authentication failures. Retries use capped
+exponential backoff with jitter. After the configured number of retries is exhausted, the router
+moves to the next eligible provider.
+
+Each provider has a circuit breaker with closed, open, and half-open states. Redis stores breaker
+state and atomically grants at most one half-open recovery probe across gateway workers. A
+successful probe closes the circuit; a transient failure reopens it. When Redis is not injected
+(for isolated unit tests), the breaker uses an in-process state store.
+
+The budget reservation covers the highest estimated cost among the configured route candidates.
+When a provider succeeds, the usage record stores that provider/model and settles cost using the
+saved price snapshot for that exact candidate. Historical prices are not changed by later pricing
+updates. An explicit provider in a request bypasses cross-provider fallback, but its circuit
+breaker and transient retry policy still apply.
+
+Administrators can inspect provider configuration and circuit state:
+
+~~~bash
+curl http://localhost:8000/admin/v1/provider-health \
+  -H "X-Admin-Token: $ADMIN_API_TOKEN"
+~~~
 
 ## Usage and cost reports
 
@@ -287,6 +337,12 @@ pricing before enabling that model for client traffic.
 | DEFAULT_PROVIDER | openai | Default LLM provider |
 | DEFAULT_COMPLETION_MAX_TOKENS | 1024 | Completion ceiling and reservation |
 | PROVIDER_TIMEOUT_SECONDS | 30 | Provider request timeout |
+| FALLBACK_PROVIDERS | [] | Ordered JSON list of fallback providers |
+| PROVIDER_RETRY_ATTEMPTS | 1 | Retries per provider for transient failures |
+| PROVIDER_RETRY_BASE_SECONDS | 0.25 | Initial retry backoff |
+| PROVIDER_RETRY_MAX_SECONDS | 2 | Maximum retry backoff |
+| CIRCUIT_BREAKER_FAILURE_THRESHOLD | 5 | Transient failures before opening a circuit |
+| CIRCUIT_BREAKER_RECOVERY_SECONDS | 30 | Open-circuit recovery interval |
 | DATABASE_URL | SQLite development URL | Async SQLAlchemy database URL |
 | REDIS_URL | redis://localhost:6379/0 | Redis connection |
 | REDIS_KEY_PREFIX | llm-gateway | Redis key namespace |
@@ -308,7 +364,8 @@ alembic downgrade -1
 ~~~
 
 Migration 0002 adds team budget fields, model pricing, budget windows, and request-level usage
-records. PostgreSQL is recommended for multi-instance concurrent budget enforcement.
+records. Migration 0003 adds per-route pricing snapshots for fallback-aware cost settlement.
+PostgreSQL is recommended for multi-instance concurrent budget enforcement.
 
 ## Tests and linting
 
@@ -331,8 +388,8 @@ charges.
    lifecycle, authenticated endpoints, and Redis request/token buckets.
 4. **Phase 4 — Budget management:** pricing registry, transactional reservations, persistent
    usage records, cost reconciliation, and daily/monthly team budgets.
-5. **Phase 5 — Routing and resilience:** primary/fallback routes, bounded retries, circuit
-   breakers, and provider health.
+5. **Phase 5 — Routing and resilience:** primary/fallback routes, bounded retries, Redis-backed
+   circuit breakers, actual-provider billing, and provider health. Implemented.
 6. **Phase 6 — Observability:** OpenTelemetry traces, Prometheus metrics, and Grafana dashboards.
 7. **Phase 7 — Verification and deployment:** resilience tests, load tests, hardening, CI/CD,
    and deployment documentation.
@@ -340,7 +397,7 @@ charges.
 
 ## Security boundary
 
-Phase 4 adds persisted usage and budget controls, but this remains a portfolio system requiring
+Phase 5 adds provider routing and resilience controls. This remains a portfolio system requiring
 deployment hardening before public production use. Protect the admin token, use TLS at the edge,
 restrict database/Redis network access, and keep provider credentials in a secret manager.
 See SECURITY.md.

@@ -1,6 +1,5 @@
 """Authenticated, rate-limited, budget-controlled chat-completion endpoint."""
 
-import logging
 import time
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
@@ -13,10 +12,10 @@ from app.billing.service import UsageBillingService
 from app.providers.errors import ProviderConfigurationError
 from app.rate_limiting.base import RateLimitDecision, RateLimiter
 from app.schemas import ChatCompletionRequest, ChatCompletionResponse
-from app.services.chat import ChatCompletionService
+from app.services.chat import ChatCompletionService, ProviderRoute
 from app.tenancy.context import TeamContext
 
-logger = logging.getLogger(__name__)
+
 router = APIRouter(prefix="/v1", tags=["chat"])
 
 
@@ -40,19 +39,15 @@ def rate_limit_exception(decision: RateLimitDecision) -> HTTPException:
     )
 
 
-def resolve_provider_and_model(
+def resolve_routes(
     payload: ChatCompletionRequest,
     service: ChatCompletionService,
-) -> tuple[str, str]:
-    """Resolve the exact provider/model before reserving usage or budget."""
-    provider_name = payload.provider or service.default_provider
-    provider = service.providers.get(provider_name)
-    if provider is None or not provider.is_configured:
+) -> list[ProviderRoute]:
+    """Resolve all configured route candidates before reserving a team's budget."""
+    routes = service.resolve_routes(payload)
+    if not routes:
         raise ProviderConfigurationError()
-    model = payload.model or service.default_models.get(provider_name)
-    if not model:
-        raise ProviderConfigurationError()
-    return provider_name, model
+    return routes
 
 
 @router.post("/chat/completions", response_model=ChatCompletionResponse)
@@ -63,16 +58,15 @@ async def create_chat_completion(
     team: TeamContext = Depends(get_current_team),
     session: AsyncSession = Depends(get_db_session),
 ) -> ChatCompletionResponse:
-    """Authenticate, enforce quotas/budgets, call the provider, and reconcile usage."""
+    """Authenticate, enforce quotas/budgets, call a routed provider, and reconcile usage."""
     settings = request.app.state.settings
     limiter: RateLimiter = request.app.state.rate_limiter
     billing: UsageBillingService = request.app.state.billing_service
 
-    provider_name, model = resolve_provider_and_model(payload, service)
+    routes = resolve_routes(payload, service)
+    primary_route = routes[0]
     effective_payload = payload.model_copy(
         update={
-            "provider": provider_name,
-            "model": model,
             "max_tokens": payload.max_tokens or settings.default_completion_max_tokens,
         }
     )
@@ -95,10 +89,11 @@ async def create_chat_completion(
         reservation = await billing.reserve(
             session,
             team_id=team.id,
-            provider=provider_name,
-            model=model,
+            provider=primary_route.provider,
+            model=primary_route.model,
             estimated_input_tokens=estimated_input_tokens,
             max_output_tokens=effective_payload.max_tokens or 0,
+            routing_candidates=[(route.provider, route.model) for route in routes],
         )
     except BillingError:
         await limiter.refund_tokens(
@@ -117,7 +112,7 @@ async def create_chat_completion(
 
     started_at = time.perf_counter()
     try:
-        response = await service.complete(effective_payload)
+        outcome = await service.complete_with_route(effective_payload)
     except Exception as exc:
         latency_ms = int((time.perf_counter() - started_at) * 1000)
         error_code = getattr(exc, "error_code", type(exc).__name__)
@@ -137,12 +132,15 @@ async def create_chat_completion(
         raise
 
     latency_ms = int((time.perf_counter() - started_at) * 1000)
+    response = outcome.response
     await billing.settle_success(
         session,
         reservation=reservation,
         prompt_tokens=response.usage.prompt_tokens,
         completion_tokens=response.usage.completion_tokens,
         latency_ms=latency_ms,
+        provider=outcome.provider,
+        model=outcome.model,
     )
 
     actual_rate_tokens = response.usage.total_tokens

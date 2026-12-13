@@ -21,7 +21,15 @@ class Settings(BaseSettings):
     log_level: str = "INFO"
 
     default_provider: Literal["openai", "anthropic", "ollama"] = "openai"
+    fallback_providers: list[Literal["openai", "anthropic", "ollama"]] = Field(
+        default_factory=list
+    )
     provider_timeout_seconds: float = Field(default=30.0, gt=0, le=300)
+    provider_retry_attempts: int = Field(default=1, ge=0, le=5)
+    provider_retry_base_seconds: float = Field(default=0.25, ge=0, le=30)
+    provider_retry_max_seconds: float = Field(default=2.0, ge=0, le=60)
+    circuit_breaker_failure_threshold: int = Field(default=5, ge=1, le=50)
+    circuit_breaker_recovery_seconds: float = Field(default=30.0, gt=0, le=600)
     default_completion_max_tokens: int = Field(default=1024, gt=0, le=32768)
     budget_reservation_ttl_seconds: int = Field(default=600, gt=0, le=86400)
 

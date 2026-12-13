@@ -40,3 +40,19 @@ def test_readiness_fails_without_provider_credentials(settings: Settings) -> Non
 
     assert response.status_code == 503
     assert response.json()["detail"]["reason"] == "provider_not_configured"
+
+
+
+def test_admin_provider_health_is_protected_and_reports_circuit_state(client) -> None:
+    unauthorized = client.get("/admin/v1/provider-health")
+    assert unauthorized.status_code == 401
+
+    response = client.get(
+        "/admin/v1/provider-health",
+        headers={"X-Admin-Token": "admin-test-token"},
+    )
+    assert response.status_code == 200
+    body = response.json()
+    assert body["default_provider"] == "openai"
+    assert body["providers"][0]["provider"] == "openai"
+    assert body["providers"][0]["circuit"]["state"] == "closed"

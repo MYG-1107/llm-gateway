@@ -176,3 +176,90 @@ def test_admin_can_clear_a_team_budget(client) -> None:
     assert clear_response.status_code == 200
     assert clear_response.json()["daily_budget_usd"] is None
     assert clear_response.json()["monthly_budget_usd"] == "100.000000"
+
+
+
+
+def test_routed_reservation_uses_highest_candidate_and_settles_actual_provider() -> None:
+    import asyncio
+
+    from sqlalchemy import select
+    from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+
+    from app.billing.models import ModelPricing, UsageRecord
+    from app.billing.service import UsageBillingService
+    from app.tenancy.models import Base, Team
+
+    async def run():
+        engine = create_async_engine("sqlite+aiosqlite:///:memory:")
+        try:
+            async with engine.begin() as connection:
+                await connection.run_sync(Base.metadata.create_all)
+
+            session_factory = async_sessionmaker(engine, expire_on_commit=False)
+            async with session_factory() as session:
+                team = Team(
+                    name="fallback-billing-test",
+                    requests_per_minute=60,
+                    tokens_per_minute=60000,
+                )
+                session.add(team)
+                session.add_all(
+                    [
+                        ModelPricing(
+                            provider="openai",
+                            model="test-model",
+                            input_price_per_million_usd=Decimal("1"),
+                            output_price_per_million_usd=Decimal("2"),
+                            is_active=True,
+                        ),
+                        ModelPricing(
+                            provider="anthropic",
+                            model="fallback-model",
+                            input_price_per_million_usd=Decimal("10"),
+                            output_price_per_million_usd=Decimal("20"),
+                            is_active=True,
+                        ),
+                    ]
+                )
+                await session.commit()
+
+                billing = UsageBillingService()
+                reservation = await billing.reserve(
+                    session,
+                    team_id=team.id,
+                    provider="openai",
+                    model="test-model",
+                    estimated_input_tokens=10,
+                    max_output_tokens=10,
+                    routing_candidates=[
+                        ("openai", "test-model"),
+                        ("anthropic", "fallback-model"),
+                    ],
+                )
+                assert reservation.reserved_cost_usd == Decimal("0.00030000")
+
+                actual_cost = await billing.settle_success(
+                    session,
+                    reservation=reservation,
+                    prompt_tokens=10,
+                    completion_tokens=8,
+                    latency_ms=120,
+                    provider="anthropic",
+                    model="fallback-model",
+                )
+                usage = await session.scalar(
+                    select(UsageRecord).where(
+                        UsageRecord.request_id == reservation.request_id
+                    )
+                )
+                return actual_cost, usage
+        finally:
+            await engine.dispose()
+
+    actual_cost, usage = asyncio.run(run())
+    assert actual_cost == Decimal("0.00026000")
+    assert usage.provider == "anthropic"
+    assert usage.model == "fallback-model"
+    assert Decimal(usage.input_price_per_million_usd) == Decimal("10.00000000")
+    assert Decimal(usage.output_price_per_million_usd) == Decimal("20.00000000")
