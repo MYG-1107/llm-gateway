@@ -94,7 +94,7 @@ healthy and the LLM Gateway Overview dashboard receives samples.
 ## 4. Release and rollback
 
 CI validates lint, migrations, tests, dependency vulnerabilities, Docker build, and Compose
-configuration for every pull request. Pushing a version tag such as `v0.8.0` builds and publishes
+configuration for every pull request. Pushing a version tag such as `v0.9.0` builds and publishes
 the container image to GitHub Container Registry.
 
 For a production release:
@@ -116,9 +116,12 @@ outside the host and use retention appropriate to the service's recovery objecti
 backups, restrict backup credentials, and periodically restore into an isolated environment.
 Document recovery point and recovery time objectives before production use.
 
-Do not assume the Redis volume is a durable source of truth for rate-limit or circuit-breaker
-state. Redis state can be rebuilt; persistent customer, key, budget, and usage data lives in
-PostgreSQL and requires independent backup protection.
+Do not assume the Redis volume is a durable source of truth for rate-limit, circuit-breaker, or
+routing-observation state. Redis state can be rebuilt; persistent customer, key, budget, and usage
+data lives in PostgreSQL and requires independent backup protection. Provider/model routing
+observations contain only EWMA latency, transient-failure rate, counts, and timestamps; they expire
+automatically according to ROUTING_OBSERVATION_TTL_SECONDS (one hour by default). Model names are
+hashed in observation keys, and prompts, responses, API keys, and team identifiers are not stored.
 
 ## 6. Safe load testing
 
@@ -162,7 +165,8 @@ chat load against production without an approved change window and budget.
 - [ ] PostgreSQL backup, restore, and retention checks are complete.
 - [ ] Migration is a single release step before application rollout.
 - [ ] Provider/model prices and team budgets are verified.
-- [ ] The configured routing strategy is understood; latency EWMA is per process and resets on restart.
+- [ ] The configured routing strategy and health-first optimization order are understood.
+- [ ] Redis is available for shared latency/failure observations; local fallback data is worker-local and ephemeral.
 - [ ] Any live evaluation uses synthetic data, active prices, an explicit `--live` flag, and a reviewed spend ceiling.
 - [ ] Health checks, alerts, traces, metrics, and Grafana dashboards have been tested.
 - [ ] Load testing was run against a staging environment with an explicit budget.
