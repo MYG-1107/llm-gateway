@@ -1,0 +1,164 @@
+"""Persistent usage, pricing, and budget enforcement API tests."""
+
+from decimal import Decimal
+
+from tests.fakes import FakeProvider, FakeRateLimiter
+
+
+ADMIN_HEADERS = {"X-Admin-Token": "admin-test-token"}
+
+
+def test_successful_request_persists_actual_usage_and_cost(
+    client,
+    fake_provider: FakeProvider,
+) -> None:
+    response = client.post(
+        "/v1/chat/completions",
+        json={
+            "messages": [{"role": "user", "content": "Hello"}],
+            "max_tokens": 32,
+        },
+    )
+
+    assert response.status_code == 200
+    assert fake_provider.last_request is not None
+
+    report = client.get(
+        f"/admin/v1/teams/{client.team_id}/usage",
+        headers=ADMIN_HEADERS,
+    )
+    assert report.status_code == 200
+    body = report.json()
+    assert body["summary"]["request_count"] == 1
+    assert body["summary"]["successful_requests"] == 1
+    assert body["summary"]["prompt_tokens"] == 10
+    assert body["summary"]["completion_tokens"] == 8
+    assert Decimal(body["summary"]["actual_cost_usd"]) == Decimal("0.00002600")
+    assert body["records"][0]["status"] == "succeeded"
+    assert body["records"][0]["provider"] == "fake"
+    assert body["records"][0]["model"] == "test-model"
+
+
+def test_daily_budget_blocks_inference_before_provider_call(
+    client,
+    fake_provider: FakeProvider,
+    fake_limiter: FakeRateLimiter,
+) -> None:
+    budget_response = client.patch(
+        f"/admin/v1/teams/{client.team_id}/budgets",
+        headers=ADMIN_HEADERS,
+        json={"daily_budget_usd": "0"},
+    )
+    assert budget_response.status_code == 200
+
+    response = client.post(
+        "/v1/chat/completions",
+        json={
+            "messages": [{"role": "user", "content": "Hello"}],
+            "max_tokens": 32,
+        },
+    )
+
+    assert response.status_code == 429
+    assert response.json()["error"]["code"] == "team_budget_exceeded"
+    assert fake_provider.last_request is None
+    assert fake_limiter.refunds[-1]["tokens"] > 0
+
+
+def test_monthly_budget_blocks_inference(client, fake_provider: FakeProvider) -> None:
+    budget_response = client.patch(
+        f"/admin/v1/teams/{client.team_id}/budgets",
+        headers=ADMIN_HEADERS,
+        json={"monthly_budget_usd": "0"},
+    )
+    assert budget_response.status_code == 200
+
+    response = client.post(
+        "/v1/chat/completions",
+        json={
+            "messages": [{"role": "user", "content": "Hello"}],
+            "max_tokens": 32,
+        },
+    )
+
+    assert response.status_code == 429
+    assert response.json()["error"]["code"] == "team_budget_exceeded"
+    assert fake_provider.last_request is None
+
+
+def test_unknown_model_price_fails_closed(client, fake_provider: FakeProvider) -> None:
+    response = client.post(
+        "/v1/chat/completions",
+        json={
+            "model": "unpriced-model",
+            "messages": [{"role": "user", "content": "Hello"}],
+            "max_tokens": 32,
+        },
+    )
+
+    assert response.status_code == 503
+    assert response.json()["error"]["code"] == "model_pricing_not_configured"
+    assert fake_provider.last_request is None
+
+
+def test_provider_failure_is_persisted_without_spend(
+    client,
+    fake_provider: FakeProvider,
+) -> None:
+    from app.providers.errors import ProviderRateLimitError
+
+    fake_provider.error = ProviderRateLimitError()
+    response = client.post(
+        "/v1/chat/completions",
+        json={
+            "messages": [{"role": "user", "content": "Hello"}],
+            "max_tokens": 32,
+        },
+    )
+    assert response.status_code == 503
+
+    report = client.get(
+        f"/admin/v1/teams/{client.team_id}/usage",
+        headers=ADMIN_HEADERS,
+    )
+    body = report.json()
+    assert body["summary"]["request_count"] == 1
+    assert body["summary"]["failed_requests"] == 1
+    assert Decimal(body["summary"]["actual_cost_usd"]) == Decimal("0")
+
+
+def test_admin_can_update_model_pricing(client) -> None:
+    response = client.put(
+        "/admin/v1/model-pricing",
+        headers=ADMIN_HEADERS,
+        json={
+            "provider": "fake",
+            "model": "test-model",
+            "input_price_per_million_usd": "3.5",
+            "output_price_per_million_usd": "7.25",
+            "is_active": True,
+        },
+    )
+
+    assert response.status_code == 200
+    assert Decimal(response.json()["input_price_per_million_usd"]) == Decimal("3.50000000")
+    assert Decimal(response.json()["output_price_per_million_usd"]) == Decimal("7.25000000")
+
+
+def test_admin_can_clear_a_team_budget(client) -> None:
+    set_response = client.patch(
+        f"/admin/v1/teams/{client.team_id}/budgets",
+        headers=ADMIN_HEADERS,
+        json={"daily_budget_usd": "10", "monthly_budget_usd": "100"},
+    )
+    assert set_response.status_code == 200
+
+    clear_response = client.patch(
+        f"/admin/v1/teams/{client.team_id}/budgets",
+        headers=ADMIN_HEADERS,
+        json={"daily_budget_usd": None},
+    )
+
+    assert clear_response.status_code == 200
+    assert clear_response.json()["daily_budget_usd"] is None
+    assert clear_response.json()["monthly_budget_usd"] == "100.000000"
