@@ -161,10 +161,11 @@ async def async_main(args: argparse.Namespace) -> int:
             indent=2,
         )
     )
-    failures = sum(
-        item["summary"]["failure_count"] for item in report["candidates"]
+    incomplete = sum(
+        item["summary"]["failure_count"] + item["summary"]["skipped_count"]
+        for item in report["candidates"]
     )
-    return 1 if failures else 0
+    return 1 if incomplete else 0
 
 
 def main() -> None:
