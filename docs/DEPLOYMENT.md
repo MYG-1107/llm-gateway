@@ -83,7 +83,7 @@ It does not issue a billable LLM request.
 Check the authenticated metrics endpoint:
 
 ~~~bash
-curl --fail http://127.0.0.1:8000/metrics \\
+curl --fail http://127.0.0.1:8000/metrics \
   -H "Authorization: Bearer $ADMIN_API_TOKEN"
 ~~~
 
