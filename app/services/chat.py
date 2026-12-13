@@ -56,6 +56,8 @@ class ChatCompletionService:
         circuit_breaker: CircuitBreakerRegistry | None = None,
         metrics: GatewayMetrics | None = None,
         tracer: Tracer | None = None,
+        routing_strategy: str = "priority",
+        latency_ewma_alpha: float = 0.2,
     ) -> None:
         registry = providers or ({provider.name: provider} if provider else {})
         if not registry:
@@ -68,6 +70,10 @@ class ChatCompletionService:
             raise ValueError("max_retries must be zero or greater.")
         if retry_base_seconds < 0 or retry_max_seconds < 0:
             raise ValueError("Retry delays must be zero or greater.")
+        if routing_strategy not in {"priority", "lowest_cost", "lowest_latency"}:
+            raise ValueError("Unsupported routing strategy.")
+        if not 0 < latency_ewma_alpha <= 1:
+            raise ValueError("latency_ewma_alpha must be in the interval (0, 1].")
 
         self.providers = registry
         self.default_provider = selected_default
@@ -83,6 +89,10 @@ class ChatCompletionService:
         self.circuit_breaker = circuit_breaker or CircuitBreakerRegistry()
         self.metrics = metrics
         self.tracer = tracer or get_tracer("llm_gateway.providers")
+        self.routing_strategy = routing_strategy
+        self.latency_ewma_alpha = latency_ewma_alpha
+        self._latency_ewma_ms: dict[tuple[str, str], float] = {}
+        self._latency_samples: dict[tuple[str, str], int] = {}
 
     @property
     def is_ready(self) -> bool:
@@ -134,6 +144,57 @@ class ChatCompletionService:
             raise ProviderConfigurationError()
         return routes
 
+    def order_routes(
+        self,
+        routes: list[ProviderRoute],
+        *,
+        route_costs: dict[tuple[str, str], object] | None = None,
+    ) -> list[ProviderRoute]:
+        """Apply the configured policy while preserving priority for unresolved ties.
+
+        Cost scores are estimated for the current request by the API layer. Latency scores
+        are process-local EWMA observations from previous upstream attempts.
+        """
+        ordered = list(routes)
+        if self.routing_strategy == "priority":
+            return ordered
+
+        indexed = list(enumerate(ordered))
+        if self.routing_strategy == "lowest_cost":
+            costs = route_costs or {}
+            indexed.sort(
+                key=lambda item: (
+                    costs.get((item[1].provider, item[1].model), float("inf")),
+                    item[0],
+                )
+            )
+        elif self.routing_strategy == "lowest_latency":
+            indexed.sort(
+                key=lambda item: (
+                    self._latency_ewma_ms.get(
+                        (item[1].provider, item[1].model), float("inf")
+                    ),
+                    item[0],
+                )
+            )
+        return [route for _, route in indexed]
+
+    def record_attempt_latency(
+        self,
+        route: ProviderRoute,
+        duration_seconds: float,
+    ) -> None:
+        """Update this worker's latency EWMA for an attempted provider/model route."""
+        key = (route.provider, route.model)
+        sample_ms = max(0.0, duration_seconds * 1000)
+        previous = self._latency_ewma_ms.get(key)
+        if previous is None:
+            self._latency_ewma_ms[key] = sample_ms
+        else:
+            alpha = self.latency_ewma_alpha
+            self._latency_ewma_ms[key] = alpha * sample_ms + (1 - alpha) * previous
+        self._latency_samples[key] = self._latency_samples.get(key, 0) + 1
+
     def _retry_delay(self, retry_index: int) -> float:
         """Return capped exponential backoff with bounded jitter."""
         base = min(
@@ -155,9 +216,13 @@ class ChatCompletionService:
     async def complete_with_route(
         self,
         request: ChatCompletionRequest,
+        *,
+        routes: list[ProviderRoute] | None = None,
     ) -> ChatCompletionOutcome:
-        """Execute a route with traced attempts and provider-level metrics."""
-        routes = self.resolve_routes(request)
+        """Execute an optional pre-ranked route with traced attempts and metrics."""
+        routes = list(routes) if routes is not None else self.resolve_routes(request)
+        if not routes:
+            raise ProviderConfigurationError()
         attempts = 0
         last_transient_error: ProviderError | None = None
         last_attempted_provider: str | None = None
@@ -208,6 +273,7 @@ class ChatCompletionService:
                             span.set_status(Status(StatusCode.OK))
                 except (ProviderRateLimitError, ProviderUnavailableError) as exc:
                     duration = time.perf_counter() - started_at
+                    self.record_attempt_latency(route, duration)
                     if self.metrics is not None:
                         self.metrics.provider_attempt_finished(
                             provider=route.provider,
@@ -238,6 +304,7 @@ class ChatCompletionService:
                     raise
                 except ProviderError as exc:
                     duration = time.perf_counter() - started_at
+                    self.record_attempt_latency(route, duration)
                     if self.metrics is not None:
                         self.metrics.provider_attempt_finished(
                             provider=route.provider,
@@ -249,6 +316,7 @@ class ChatCompletionService:
                     raise
                 except Exception:
                     duration = time.perf_counter() - started_at
+                    self.record_attempt_latency(route, duration)
                     if self.metrics is not None:
                         self.metrics.provider_attempt_finished(
                             provider=route.provider,
@@ -260,6 +328,7 @@ class ChatCompletionService:
                     raise
                 else:
                     duration = time.perf_counter() - started_at
+                    self.record_attempt_latency(route, duration)
                     if self.metrics is not None:
                         self.metrics.provider_attempt_finished(
                             provider=route.provider,
@@ -295,6 +364,7 @@ class ChatCompletionService:
         return {
             "default_provider": self.default_provider,
             "fallback_order": list(self.fallback_providers),
+            "routing_strategy": self.routing_strategy,
             "providers": [
                 {
                     "provider": name,
