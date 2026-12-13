@@ -76,3 +76,8 @@ class TeamBudgetResponse(BaseModel):
     team_id: str
     daily_budget_usd: Decimal | None
     monthly_budget_usd: Decimal | None
+
+
+class TeamUsageReport(BaseModel):
+    summary: TeamUsageSummary
+    records: list[UsageRecordResponse]
