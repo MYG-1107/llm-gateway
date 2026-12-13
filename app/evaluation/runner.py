@@ -9,6 +9,7 @@ from decimal import Decimal
 from app.billing.pricing import calculate_cost, estimate_input_tokens
 from app.evaluation.dataset import EvaluationSample
 from app.evaluation.scoring import score_response
+from app.providers.base import ChatCompletionProvider
 from app.schemas import ChatCompletionRequest, ChatMessage
 
 
@@ -26,7 +27,7 @@ class EvaluationRunner:
     def __init__(
         self,
         *,
-        providers: dict[str, object],
+        providers: dict[str, ChatCompletionProvider],
         candidates: list[EvaluationCandidate],
         max_output_tokens: int = 128,
     ) -> None:
@@ -146,6 +147,8 @@ class EvaluationRunner:
                     latency_ms = max(0, int((time.perf_counter() - started) * 1000))
                     # Persist only a bounded error code/type; never exception messages or prompts.
                     error_code = str(getattr(exc, "error_code", type(exc).__name__))[:80]
+                    # An upstream error may have incurred cost without reporting token usage.
+                    budget_stopped = True
                     sample_reports.append(
                         {
                             "sample_id": sample.sample_id,
