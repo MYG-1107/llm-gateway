@@ -35,4 +35,6 @@ class ProviderRequestError(ProviderError):
     http_status_code = 400
     error_type = "invalid_request_error"
     error_code = "provider_rejected_request"
-    public_message = "The model provider rejected the request. Check the model and request parameters."
+    public_message = (
+        "The model provider rejected the request. Check the model and request parameters."
+    )
