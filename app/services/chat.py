@@ -390,6 +390,7 @@ class ChatCompletionService:
                 {
                     "provider": name,
                     "configured": provider.is_configured,
+                    "routing_observation_model": model,
                     "observed_latency_ewma_ms": (
                         round(float(latency), 2) if latency is not None else None
                     ),
