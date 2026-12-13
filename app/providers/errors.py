@@ -38,3 +38,11 @@ class ProviderRequestError(ProviderError):
     public_message = (
         "The model provider rejected the request. Check the model and request parameters."
     )
+
+
+
+class ProviderCircuitOpenError(ProviderUnavailableError):
+    """Raised when every eligible provider route is blocked by its circuit breaker."""
+
+    error_code = "circuit_breaker_open"
+    public_message = "All configured model-provider routes are temporarily unavailable."
