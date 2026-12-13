@@ -18,6 +18,7 @@ from app.providers.errors import (
     ProviderUnavailableError,
 )
 from app.resilience.circuit_breaker import CircuitBreakerRegistry
+from app.resilience.routing_telemetry import RoutingTelemetry
 from app.schemas import ChatCompletionRequest, ChatCompletionResponse, ModelCard
 
 
@@ -59,6 +60,7 @@ class ChatCompletionService:
         tracer: Tracer | None = None,
         routing_strategy: str = "priority",
         latency_ewma_alpha: float = 0.2,
+        routing_telemetry: RoutingTelemetry | None = None,
     ) -> None:
         registry = providers or ({provider.name: provider} if provider else {})
         if not registry:
@@ -92,8 +94,9 @@ class ChatCompletionService:
         self.tracer = tracer or get_tracer("llm_gateway.providers")
         self.routing_strategy = routing_strategy
         self.latency_ewma_alpha = latency_ewma_alpha
-        self._latency_ewma_ms: dict[tuple[str, str], float] = {}
-        self._latency_samples: dict[tuple[str, str], int] = {}
+        self.routing_telemetry = routing_telemetry or RoutingTelemetry(
+            ewma_alpha=latency_ewma_alpha
+        )
 
     @property
     def is_ready(self) -> bool:
@@ -145,56 +148,63 @@ class ChatCompletionService:
             raise ProviderConfigurationError()
         return routes
 
-    def order_routes(
+    async def order_routes(
         self,
         routes: list[ProviderRoute],
         *,
         route_costs: dict[tuple[str, str], Decimal] | None = None,
     ) -> list[ProviderRoute]:
-        """Apply the configured policy while preserving priority for unresolved ties.
+        """Rank candidates using fresh shared health, cost, and latency observations.
 
-        Cost scores are estimated for the current request by the API layer. Latency scores
-        are process-local EWMA observations from previous upstream attempts.
+        Priority mode remains byte-for-byte equivalent to configured route order.
+        Optimized modes prefer healthy circuits and lower observed transient-failure
+        rates before applying their configured cost or latency objective.
         """
         ordered = list(routes)
-        if self.routing_strategy == "priority":
+        if self.routing_strategy == "priority" or len(ordered) < 2:
             return ordered
+
+        providers = list(dict.fromkeys(route.provider for route in ordered))
+        circuit_states = await self.circuit_breaker.snapshot(providers)
+        observations = await self.routing_telemetry.snapshot_many(
+            [(route.provider, route.model) for route in ordered]
+        )
+
+        def common_health(route: ProviderRoute) -> tuple[int, float]:
+            circuit_state = circuit_states.get(route.provider, {}).get("state", "unknown")
+            circuit_rank = {"closed": 0, "half_open": 1, "open": 2}.get(
+                circuit_state,
+                0,
+            )
+            observation = observations.get((route.provider, route.model), {})
+            failure_rate = float(observation.get("failure_rate", 0.0))
+            return circuit_rank, failure_rate
 
         indexed = list(enumerate(ordered))
         if self.routing_strategy == "lowest_cost":
             costs = route_costs or {}
             indexed.sort(
                 key=lambda item: (
-                    costs.get((item[1].provider, item[1].model), float("inf")),
+                    *common_health(item[1]),
+                    costs.get((item[1].provider, item[1].model), Decimal("Infinity")),
                     item[0],
                 )
             )
         elif self.routing_strategy == "lowest_latency":
-            indexed.sort(
-                key=lambda item: (
-                    self._latency_ewma_ms.get(
-                        (item[1].provider, item[1].model), float("inf")
-                    ),
-                    item[0],
+            def latency_score(item: tuple[int, ProviderRoute]) -> tuple:
+                index, route = item
+                observation = observations.get((route.provider, route.model), {})
+                latency = observation.get("latency_ewma_ms")
+                latency_missing = 0 if latency is not None else 1
+                return (
+                    *common_health(route),
+                    latency_missing,
+                    float(latency) if latency is not None else float("inf"),
+                    index,
                 )
-            )
-        return [route for _, route in indexed]
 
-    def record_attempt_latency(
-        self,
-        route: ProviderRoute,
-        duration_seconds: float,
-    ) -> None:
-        """Update this worker's latency EWMA for an attempted provider/model route."""
-        key = (route.provider, route.model)
-        sample_ms = max(0.0, duration_seconds * 1000)
-        previous = self._latency_ewma_ms.get(key)
-        if previous is None:
-            self._latency_ewma_ms[key] = sample_ms
-        else:
-            alpha = self.latency_ewma_alpha
-            self._latency_ewma_ms[key] = alpha * sample_ms + (1 - alpha) * previous
-        self._latency_samples[key] = self._latency_samples.get(key, 0) + 1
+            indexed.sort(key=latency_score)
+        return [route for _, route in indexed]
 
     def _retry_delay(self, retry_index: int) -> float:
         """Return capped exponential backoff with bounded jitter."""
@@ -281,6 +291,7 @@ class ChatCompletionService:
                             error_code=exc.error_code,
                         )
                     last_transient_error = exc
+                    await self.routing_telemetry.record_failure(route.provider, route.model)
                     await self.circuit_breaker.record_failure(route.provider)
                     await self._publish_circuit_state(route.provider)
                     if retry_index < self.max_retries:
@@ -321,12 +332,17 @@ class ChatCompletionService:
                             duration_seconds=duration,
                             error_code="provider_unexpected_error",
                         )
+                    await self.routing_telemetry.record_failure(route.provider, route.model)
                     await self.circuit_breaker.release_probe(route.provider)
                     await self._publish_circuit_state(route.provider)
                     raise
                 else:
                     duration = time.perf_counter() - started_at
-                    self.record_attempt_latency(route, duration)
+                    await self.routing_telemetry.record_success(
+                        route.provider,
+                        route.model,
+                        duration,
+                    )
                     if self.metrics is not None:
                         self.metrics.provider_attempt_finished(
                             provider=route.provider,
@@ -351,40 +367,58 @@ class ChatCompletionService:
         return outcome.response
 
     async def provider_health(self) -> dict:
-        """Return provider configuration and circuit state for admin diagnostics."""
+        """Return provider, circuit, and shared routing-observation diagnostics."""
         states = await self.circuit_breaker.snapshot(list(self.providers))
+        observation_routes = [
+            (name, self.default_models[name])
+            for name in self.providers
+            if name in self.default_models
+        ]
+        observations = await self.routing_telemetry.snapshot_many(observation_routes)
         if self.metrics is not None:
             for provider_name, circuit in states.items():
                 self.metrics.set_circuit_state(
                     provider_name,
                     circuit.get("state", "unknown"),
                 )
-        return {
-            "default_provider": self.default_provider,
-            "fallback_order": list(self.fallback_providers),
-            "routing_strategy": self.routing_strategy,
-            "providers": [
+        providers = []
+        for name, provider in self.providers.items():
+            model = self.default_models.get(name)
+            observation = observations.get((name, model), {}) if model else {}
+            latency = observation.get("latency_ewma_ms")
+            providers.append(
                 {
                     "provider": name,
                     "configured": provider.is_configured,
                     "observed_latency_ewma_ms": (
-                        round(
-                            self._latency_ewma_ms[(name, self.default_models[name])],
-                            2,
-                        )
-                        if name in self.default_models
-                        and (name, self.default_models[name]) in self._latency_ewma_ms
+                        round(float(latency), 2) if latency is not None else None
+                    ),
+                    "latency_samples": int(observation.get("latency_samples", 0)),
+                    "observed_failure_rate": round(
+                        float(observation.get("failure_rate", 0.0)),
+                        4,
+                    ),
+                    "routing_attempts": int(observation.get("attempts", 0)),
+                    "routing_observation_age_seconds": (
+                        round(float(observation["age_seconds"]), 2)
+                        if "age_seconds" in observation
                         else None
                     ),
-                    "latency_samples": (
-                        self._latency_samples.get((name, self.default_models[name]), 0)
-                        if name in self.default_models
-                        else 0
+                    "routing_observation_ttl_seconds": (
+                        self.routing_telemetry.observation_ttl_seconds
                     ),
-                    "circuit": states.get(name, {"state": "closed", "failure_count": 0}),
+                    "circuit": states.get(
+                        name,
+                        {"state": "closed", "failure_count": 0},
+                    ),
                 }
-                for name, provider in self.providers.items()
-            ],
+            )
+        return {
+            "default_provider": self.default_provider,
+            "fallback_order": list(self.fallback_providers),
+            "routing_strategy": self.routing_strategy,
+            "routing_observation_scope": "shared_redis_with_worker_local_fallback",
+            "providers": providers,
         }
 
     async def aclose(self) -> None:
