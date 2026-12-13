@@ -4,9 +4,9 @@ A multi-provider LLM gateway built with FastAPI. It provides one normalized chat
 API for OpenAI, Anthropic Claude, and Ollama, with team API-key authentication, distributed
 request/token quotas, persistent usage accounting, and daily/monthly spending budgets.
 
-> **Status:** Phase 5. The gateway includes provider adapters, team authentication, Redis quotas,
-> configurable model pricing, transactional budgets, provider failover, retries, and circuit breakers.
-> OpenTelemetry and metrics-based observability are planned for Phase 6.
+> **Status:** Phase 6. The gateway includes provider adapters, team authentication, Redis quotas,
+> configurable model pricing, transactional budgets, provider failover, circuit breakers, distributed
+> tracing, Prometheus metrics, and a provisioned Grafana dashboard.
 
 ## Features
 
@@ -23,6 +23,10 @@ request/token quotas, persistent usage accounting, and daily/monthly spending bu
 - Ordered provider fallback, bounded exponential retries, and per-provider circuit breakers.
 - Redis-coordinated circuit state with a single half-open recovery probe across gateway workers.
 - Admin-only provider health diagnostics and fallback-aware budget reservations.
+- OpenTelemetry request/provider spans with optional OTLP/HTTP export.
+- Authenticated Prometheus metrics for HTTP latency, provider attempts, retries, fallbacks,
+  token usage, actual cost, rate/budget rejections, and circuit state.
+- Docker Compose Prometheus and Grafana services with a provisioned gateway dashboard.
 - Alembic migrations, Docker Compose, automated tests, Ruff, and GitHub Actions.
 
 ## Architecture
@@ -43,6 +47,10 @@ FastAPI Gateway
   +---- Usage and Cost Reconciliation - PostgreSQL
   |
   +---- Provider Circuit Breakers ------ Redis Lua
+  |
+  +---- Traces -------------------------- OpenTelemetry / OTLP
+  |
+  +---- Metrics ------------------------- Prometheus
   |
   v
 Ordered Provider Router
@@ -69,9 +77,11 @@ Ordered Provider Router
    docker compose up --build
    ~~~
 
-Docker Compose starts PostgreSQL, Redis, and the gateway. The gateway container runs Alembic
-migrations before starting Uvicorn. The API is available at http://localhost:8000 and its
-interactive documentation at http://localhost:8000/docs.
+Docker Compose starts PostgreSQL, Redis, the gateway, Prometheus, and Grafana. The gateway
+container runs Alembic migrations before starting Uvicorn. The API is available at
+http://localhost:8000 and its interactive documentation at http://localhost:8000/docs.
+Prometheus is available at http://localhost:9090 and Grafana at http://localhost:3000. Set a
+strong GRAFANA_ADMIN_PASSWORD before exposing Grafana beyond localhost.
 
 ## Run locally without Docker
 
@@ -287,6 +297,63 @@ curl http://localhost:8000/admin/v1/provider-health \
   -H "X-Admin-Token: $ADMIN_API_TOKEN"
 ~~~
 
+
+## Observability
+
+Phase 6 adds automatic FastAPI request spans and explicit spans around each upstream provider
+attempt. The provider spans contain provider, configured model, and attempt number attributes;
+they never include prompt content, API keys, authorization headers, or team identifiers.
+
+To export traces, configure an OpenTelemetry Protocol (OTLP) over HTTP collector endpoint:
+
+~~~dotenv
+OTEL_SERVICE_NAME=llm-gateway
+OTEL_EXPORTER_OTLP_ENDPOINT=http://otel-collector:4318/v1/traces
+OTEL_TRACE_SAMPLE_RATIO=1.0
+# Optional; comma-separated HTTP headers.
+OTEL_EXPORTER_OTLP_HEADERS=Authorization=Bearer your-collector-token
+~~~
+
+Leave OTEL_EXPORTER_OTLP_ENDPOINT blank to keep tracing instrumentation enabled without
+exporting spans to an external collector. The sample ratio is configurable from 0.0 to 1.0.
+For production, set sampling in line with traffic volume and retention requirements.
+
+### Prometheus metrics
+
+The authenticated GET /metrics endpoint exports these metric families:
+
+| Metric family | Purpose |
+|---|---|
+| `llm_gateway_http_requests_total` | HTTP request counts by method, matched route, and status |
+| `llm_gateway_http_request_duration_seconds` | HTTP request latency histogram |
+| `llm_gateway_provider_attempts_total` | Calls attempted per upstream provider |
+| `llm_gateway_provider_failures_total` | Provider failures by bounded error code |
+| `llm_gateway_provider_attempt_duration_seconds` | Upstream provider latency histogram |
+| `llm_gateway_provider_retries_total` | Retries after transient upstream failures |
+| `llm_gateway_provider_fallbacks_total` | Transitions from primary to fallback providers |
+| `llm_gateway_provider_completions_total` | Successful completions by serving provider |
+| `llm_gateway_tokens_total` | Provider-reported input/output token totals |
+| `llm_gateway_cost_usd_total` | Reconciled actual model cost in USD |
+| `llm_gateway_provider_circuit_state` | One-hot closed/open/half-open/unknown circuit state |
+| `llm_gateway_rate_limit_rejections_total` | Team rate-limit rejections |
+| `llm_gateway_budget_rejections_total` | Team budget rejections |
+
+Metrics intentionally avoid prompt text, model identifiers, API keys, team IDs, and raw paths.
+HTTP labels use FastAPI route templates rather than user-supplied URL values. The metrics
+endpoint requires `Authorization: Bearer <token>`; METRICS_BEARER_TOKEN is preferred and
+ADMIN_API_TOKEN is used as a fallback when a dedicated metrics token is not configured.
+
+Example scrape:
+
+~~~bash
+curl http://localhost:8000/metrics \\
+  -H "Authorization: Bearer $ADMIN_API_TOKEN"
+~~~
+
+The Compose Prometheus service scrapes the gateway using the same token and Grafana is
+provisioned with the LLM Gateway Overview dashboard. Prometheus and Grafana ports are bound to
+127.0.0.1 by default; keep them private or add an authenticated reverse proxy before remote use.
+
 ## Usage and cost reports
 
 Retrieve a team's usage summary and up to 100 most recent records in the requested inclusive
@@ -337,6 +404,12 @@ pricing before enabling that model for client traffic.
 | DEFAULT_PROVIDER | openai | Default LLM provider |
 | DEFAULT_COMPLETION_MAX_TOKENS | 1024 | Completion ceiling and reservation |
 | PROVIDER_TIMEOUT_SECONDS | 30 | Provider request timeout |
+| OTEL_SERVICE_NAME | llm-gateway | OpenTelemetry service resource name |
+| OTEL_EXPORTER_OTLP_ENDPOINT | unset | Optional OTLP/HTTP traces endpoint |
+| OTEL_EXPORTER_OTLP_HEADERS | unset | Optional comma-separated OTLP request headers |
+| OTEL_TRACE_SAMPLE_RATIO | 1.0 | Root trace sampling ratio from 0.0 to 1.0 |
+| METRICS_BEARER_TOKEN | unset | Metrics scrape token; falls back to admin token |
+| GRAFANA_ADMIN_PASSWORD | unset | Grafana admin password for the Compose service |
 | FALLBACK_PROVIDERS | [] | Ordered JSON list of fallback providers |
 | PROVIDER_RETRY_ATTEMPTS | 1 | Retries per provider for transient failures |
 | PROVIDER_RETRY_BASE_SECONDS | 0.25 | Initial retry backoff |
@@ -390,14 +463,14 @@ charges.
    usage records, cost reconciliation, and daily/monthly team budgets.
 5. **Phase 5 — Routing and resilience:** primary/fallback routes, bounded retries, Redis-backed
    circuit breakers, actual-provider billing, and provider health. Implemented.
-6. **Phase 6 — Observability:** OpenTelemetry traces, Prometheus metrics, and Grafana dashboards.
+6. **Phase 6 — Observability:** OpenTelemetry traces, Prometheus metrics, and Grafana dashboards. Implemented.
 7. **Phase 7 — Verification and deployment:** resilience tests, load tests, hardening, CI/CD,
    and deployment documentation.
 8. **Phase 8 — Evaluation and optimization:** quality evaluation and cost/latency-aware routing.
 
 ## Security boundary
 
-Phase 5 adds provider routing and resilience controls. This remains a portfolio system requiring
+Phase 6 adds tracing and metrics. This remains a portfolio system requiring
 deployment hardening before public production use. Protect the admin token, use TLS at the edge,
 restrict database/Redis network access, and keep provider credentials in a secret manager.
 See SECURITY.md.
