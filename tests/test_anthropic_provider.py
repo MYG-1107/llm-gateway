@@ -20,6 +20,67 @@ def test_anthropic_provider_requires_credentials() -> None:
         asyncio.run(provider.complete(request))
 
 
+def test_anthropic_provider_streams_text_and_final_message_usage() -> None:
+    settings = Settings(
+        _env_file=None,
+        anthropic_api_key="test-key",
+        anthropic_model="claude-test-model",
+    )
+    provider = AnthropicProvider(settings)
+
+    class FakeMessageStream:
+        def __init__(self) -> None:
+            async def text_events():
+                yield "Hello "
+                yield "Claude"
+            self.text_stream = text_events()
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_args):
+            return None
+
+        async def get_final_message(self):
+            return SimpleNamespace(
+                id="msg-stream",
+                model="claude-test-model",
+                stop_reason="end_turn",
+                usage=SimpleNamespace(input_tokens=5, output_tokens=3),
+            )
+
+    class FakeMessages:
+        def __init__(self) -> None:
+            self.payload = None
+            self.stream_manager = FakeMessageStream()
+
+        def stream(self, **kwargs):
+            self.payload = kwargs
+            return self.stream_manager
+
+    messages = FakeMessages()
+    provider._client = SimpleNamespace(messages=messages)
+    request = ChatCompletionRequest(
+        messages=[
+            ChatMessage(role="system", content="Be helpful."),
+            ChatMessage(role="user", content="Hello"),
+        ],
+        max_tokens=64,
+    )
+
+    async def collect():
+        return [event async for event in provider.stream(request)]
+
+    events = asyncio.run(collect())
+    assert messages.payload["system"] == "Be helpful."
+    assert messages.payload["max_tokens"] == 64
+    assert [event.content for event in events if event.content] == ["Hello ", "Claude"]
+    assert events[-1].finish_reason == "end_turn"
+    assert events[-1].usage is not None
+    assert events[-1].usage.total_tokens == 8
+    assert events[-1].response_id == "msg-stream"
+
+
 def test_anthropic_provider_normalizes_message_and_usage() -> None:
     settings = Settings(
         _env_file=None,

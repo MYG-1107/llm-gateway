@@ -6,6 +6,7 @@ from decimal import Decimal
 
 import pytest
 
+from app.providers.base import ProviderStreamChunk
 from app.providers.errors import (
     ProviderCircuitOpenError,
     ProviderRateLimitError,
@@ -308,6 +309,103 @@ def test_provider_health_exposes_fresh_routing_observations() -> None:
         assert primary["routing_successes"] == 1
         assert primary["routing_failures"] == 1
         assert primary["routing_observation_age_seconds"] is not None
+
+    asyncio.run(run())
+
+
+def test_streaming_route_fails_over_before_first_output_event() -> None:
+    class StreamingProvider(SequencedProvider):
+        async def stream(self, request):
+            self.calls += 1
+            if self.errors:
+                raise self.errors.pop(0)
+            async for event in super().stream(request):
+                yield event
+
+    primary = StreamingProvider("openai", [ProviderUnavailableError()])
+    fallback = StreamingProvider("anthropic")
+    service = make_service(primary, fallback)
+
+    async def collect():
+        return [event async for event in service.stream_with_route(make_request())]
+
+    events = asyncio.run(collect())
+    assert events
+    assert all(event.provider == "anthropic" for event in events)
+    assert fallback.calls == 1
+    assert primary.calls == 1
+
+
+def test_streaming_route_does_not_fail_over_after_output_begins() -> None:
+    class PartialThenFailProvider(SequencedProvider):
+        async def stream(self, request):
+            self.calls += 1
+            yield ProviderStreamChunk(content="partial answer")
+            raise ProviderUnavailableError()
+
+    primary = PartialThenFailProvider("openai")
+    fallback = SequencedProvider("anthropic")
+    service = make_service(primary, fallback)
+
+    async def collect():
+        events = []
+        async for event in service.stream_with_route(make_request()):
+            events.append(event)
+        return events
+
+    with pytest.raises(ProviderUnavailableError):
+        asyncio.run(collect())
+
+    assert primary.calls == 1
+    assert fallback.calls == 0
+
+
+def test_cancelled_stream_releases_half_open_probe_lease() -> None:
+    class BlockingStreamProvider(FakeProvider):
+        def __init__(self) -> None:
+            super().__init__()
+            self.calls = 0
+            self.started = asyncio.Event()
+            self.wait_forever = asyncio.Event()
+
+        async def stream(self, request):
+            self.calls += 1
+            if self.calls == 1:
+                raise ProviderUnavailableError()
+            yield ProviderStreamChunk(content="partial")
+            self.started.set()
+            await self.wait_forever.wait()
+            yield ProviderStreamChunk(
+                finish_reason="stop",
+                usage=None,
+            )
+
+    async def run() -> None:
+        provider = BlockingStreamProvider()
+        fallback = SequencedProvider("anthropic")
+        breaker = CircuitBreakerRegistry(
+            failure_threshold=1,
+            recovery_timeout_seconds=0,
+        )
+        service = make_service(provider, fallback, breaker=breaker)
+        service.fallback_providers = []
+
+        with pytest.raises(ProviderUnavailableError):
+            async for _event in service.stream_with_route(make_request()):
+                pass
+
+        async def consume_stream() -> None:
+            async for _event in service.stream_with_route(make_request()):
+                pass
+
+        task = asyncio.create_task(consume_stream())
+        await provider.started.wait()
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+        assert await breaker.allow_request("openai") is True
+        assert await breaker.allow_request("openai") is False
 
     asyncio.run(run())
 

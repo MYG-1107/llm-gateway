@@ -1,5 +1,8 @@
 """Deterministic fake providers and rate limiter for tests."""
 
+from collections.abc import AsyncIterator
+
+from app.providers.base import ProviderStreamChunk
 from app.providers.errors import ProviderError
 from app.rate_limiting.base import RateLimitDecision
 from app.schemas import (
@@ -42,6 +45,23 @@ class FakeProvider:
                 )
             ],
             usage=TokenUsage(prompt_tokens=10, completion_tokens=8, total_tokens=18),
+        )
+
+    async def stream(
+        self,
+        request: ChatCompletionRequest,
+    ) -> AsyncIterator[ProviderStreamChunk]:
+        self.last_request = request
+        if self.error:
+            raise self.error
+        yield ProviderStreamChunk(content="This is a deterministic ")
+        yield ProviderStreamChunk(content="test response.")
+        yield ProviderStreamChunk(
+            finish_reason="stop",
+            usage=TokenUsage(prompt_tokens=10, completion_tokens=8, total_tokens=18),
+            response_id="chatcmpl-test-stream",
+            created=1_735_689_600,
+            model=request.model or "test-model",
         )
 
     async def aclose(self) -> None:

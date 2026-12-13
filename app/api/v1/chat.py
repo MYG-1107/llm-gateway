@@ -1,9 +1,13 @@
 """Authenticated, rate-limited, budget-controlled chat-completion endpoint."""
 
+import asyncio
+import json
 import time
+from uuid import uuid4
 from decimal import Decimal
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
+from fastapi.responses import StreamingResponse
 from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -84,14 +88,14 @@ async def estimate_route_costs(
     }
 
 
-@router.post("/chat/completions", response_model=ChatCompletionResponse)
+@router.post("/chat/completions", response_model=None)
 async def create_chat_completion(
     payload: ChatCompletionRequest,
     request: Request,
     service: ChatCompletionService = Depends(get_chat_service),
     team: TeamContext = Depends(get_current_team),
     session: AsyncSession = Depends(get_db_session),
-) -> ChatCompletionResponse:
+) -> ChatCompletionResponse | StreamingResponse:
     """Authenticate, enforce quotas/budgets, call a routed provider, and reconcile usage."""
     settings = request.app.state.settings
     limiter: RateLimiter = request.app.state.rate_limiter
@@ -156,6 +160,154 @@ async def create_chat_completion(
             tokens_per_minute=team.tokens_per_minute,
         )
         raise
+
+    if effective_payload.stream:
+        async def stream_body():
+            started_at = time.perf_counter()
+            response_id = f"chatcmpl-{uuid4().hex}"
+            created = int(time.time())
+            response_model: str | None = None
+            actual_provider: str | None = None
+            usage = None
+            emitted_anything = False
+            settled = False
+
+            def encode_chunk(
+                *,
+                delta: dict | None = None,
+                finish_reason: str | None = None,
+                chunk_usage: dict | None = None,
+                choices: list | None = None,
+            ) -> str:
+                body = {
+                    "id": response_id,
+                    "object": "chat.completion.chunk",
+                    "created": created,
+                    "model": response_model or routes[0].model,
+                    "choices": choices if choices is not None else [
+                        {
+                            "index": 0,
+                            "delta": delta or {},
+                            "finish_reason": finish_reason,
+                        }
+                    ],
+                }
+                if chunk_usage is not None:
+                    body["usage"] = chunk_usage
+                return f"data: {json.dumps(body, separators=(',', ':'), ensure_ascii=False)}\n\n"
+
+            async def settle_stream_failure(error_code: str) -> None:
+                nonlocal settled
+                if settled:
+                    return
+                try:
+                    await billing.settle_failure(
+                        session,
+                        reservation=reservation,
+                        error_code=error_code,
+                        latency_ms=int((time.perf_counter() - started_at) * 1000),
+                    )
+                finally:
+                    await limiter.refund_tokens(
+                        team_id=team.id,
+                        tokens=rate_token_reservation,
+                        tokens_per_minute=team.tokens_per_minute,
+                    )
+                settled = True
+
+            try:
+                async for event in service.stream_with_route(effective_payload, routes=routes):
+                    actual_provider = event.provider or actual_provider
+
+                    if not emitted_anything:
+                        response_model = event.model or response_model
+                        response_id = event.response_id or response_id
+                        created = event.created or created
+                        emitted_anything = True
+                        yield encode_chunk(delta={"role": "assistant"})
+
+                    if event.content:
+                        yield encode_chunk(delta={"content": event.content})
+                    if event.finish_reason is not None:
+                        yield encode_chunk(finish_reason=event.finish_reason)
+                    if event.usage is not None:
+                        usage = event.usage
+
+                if not emitted_anything or usage is None or actual_provider is None:
+                    raise RuntimeError("The provider stream ended without complete usage metadata.")
+
+                latency_ms = int((time.perf_counter() - started_at) * 1000)
+                actual_cost = await billing.settle_success(
+                    session,
+                    reservation=reservation,
+                    prompt_tokens=usage.prompt_tokens,
+                    completion_tokens=usage.completion_tokens,
+                    latency_ms=latency_ms,
+                    provider=actual_provider,
+                    model=response_model or routes[0].model,
+                )
+                settled = True
+                metrics.record_completion(
+                    provider=actual_provider,
+                    prompt_tokens=usage.prompt_tokens,
+                    completion_tokens=usage.completion_tokens,
+                    actual_cost_usd=float(actual_cost),
+                )
+                unused_rate_reservation = max(
+                    0,
+                    rate_token_reservation - usage.total_tokens,
+                )
+                if unused_rate_reservation:
+                    await limiter.refund_tokens(
+                        team_id=team.id,
+                        tokens=unused_rate_reservation,
+                        tokens_per_minute=team.tokens_per_minute,
+                    )
+
+                yield encode_chunk(
+                    chunk_usage={
+                        "prompt_tokens": usage.prompt_tokens,
+                        "completion_tokens": usage.completion_tokens,
+                        "total_tokens": usage.total_tokens,
+                    },
+                    choices=[],
+                )
+                yield "data: [DONE]\n\n"
+            except asyncio.CancelledError:
+                await settle_stream_failure("client_disconnected")
+                raise
+            except Exception as exc:
+                error_code = getattr(exc, "error_code", "stream_interrupted")
+                try:
+                    await settle_stream_failure(error_code)
+                except Exception:
+                    # Preserve the stream protocol even when reconciliation itself fails.
+                    error_code = "billing_reconciliation_failed"
+                yield (
+                    "data: "
+                    + json.dumps(
+                        {
+                            "error": {
+                                "message": "The completion stream could not be completed.",
+                                "type": "stream_error",
+                                "code": error_code,
+                            }
+                        },
+                        separators=(",", ":"),
+                    )
+                    + "\n\n"
+                )
+                yield "data: [DONE]\n\n"
+
+        return StreamingResponse(
+            stream_body(),
+            media_type="text/event-stream",
+            headers={
+                "Cache-Control": "no-cache",
+                "Connection": "keep-alive",
+                "X-Accel-Buffering": "no",
+            },
+        )
 
     started_at = time.perf_counter()
     try:
