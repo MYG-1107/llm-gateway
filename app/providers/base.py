@@ -32,5 +32,8 @@ class ChatCompletionProvider(Protocol):
     async def complete(self, request: ChatCompletionRequest) -> ChatCompletionResponse:
         """Create a chat completion and return the normalized gateway schema."""
 
+    def stream(self, request: ChatCompletionRequest) -> AsyncIterator[ProviderStreamChunk]:
+        """Stream normalized text deltas and a final provider usage event."""
+
     async def aclose(self) -> None:
         """Release provider resources such as HTTP connection pools."""
