@@ -1,6 +1,7 @@
-"""Fake provider for deterministic tests without network calls."""
+"""Deterministic fake providers and rate limiter for tests."""
 
 from app.providers.errors import ProviderError
+from app.rate_limiting.base import RateLimitDecision
 from app.schemas import (
     ChatCompletionRequest,
     ChatCompletionResponse,
@@ -42,6 +43,61 @@ class FakeProvider:
             ],
             usage=TokenUsage(prompt_tokens=10, completion_tokens=8, total_tokens=18),
         )
+
+    async def aclose(self) -> None:
+        self.closed = True
+
+
+class FakeRateLimiter:
+    """Injectable quota fake that exposes reservation/refund calls to assertions."""
+
+    def __init__(self) -> None:
+        self.allowed = True
+        self.retry_after_seconds = 7
+        self.limit_type = "requests"
+        self.consumed: list[dict] = []
+        self.refunds: list[dict] = []
+        self.closed = False
+
+    async def consume(
+        self,
+        *,
+        team_id: str,
+        requests_per_minute: int,
+        tokens_per_minute: int,
+        estimated_tokens: int,
+    ) -> RateLimitDecision:
+        self.consumed.append(
+            {
+                "team_id": team_id,
+                "requests_per_minute": requests_per_minute,
+                "tokens_per_minute": tokens_per_minute,
+                "estimated_tokens": estimated_tokens,
+            }
+        )
+        return RateLimitDecision(
+            allowed=self.allowed,
+            retry_after_seconds=self.retry_after_seconds,
+            limit_type=self.limit_type,
+        )
+
+    async def refund_tokens(
+        self,
+        *,
+        team_id: str,
+        tokens: int,
+        tokens_per_minute: int,
+    ) -> None:
+        self.refunds.append(
+            {
+                "team_id": team_id,
+                "tokens": tokens,
+                "tokens_per_minute": tokens_per_minute,
+            }
+        )
+
+    async def ping(self) -> bool:
+        return True
 
     async def aclose(self) -> None:
         self.closed = True
