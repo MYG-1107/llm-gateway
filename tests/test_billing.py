@@ -28,7 +28,7 @@ def test_successful_request_persists_actual_usage_and_cost(
         "/admin/v1/model-pricing",
         headers=ADMIN_HEADERS,
         json={
-            "provider": "fake",
+            "provider": "openai",
             "model": "test-model",
             "input_price_per_million_usd": "99",
             "output_price_per_million_usd": "99",
@@ -49,7 +49,7 @@ def test_successful_request_persists_actual_usage_and_cost(
     assert body["summary"]["completion_tokens"] == 8
     assert Decimal(body["summary"]["actual_cost_usd"]) == Decimal("0.00002600")
     assert body["records"][0]["status"] == "succeeded"
-    assert body["records"][0]["provider"] == "fake"
+    assert body["records"][0]["provider"] == "openai"
     assert body["records"][0]["model"] == "test-model"
 
 
