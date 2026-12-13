@@ -62,6 +62,8 @@ async def create_team(
         name=payload.name,
         requests_per_minute=payload.requests_per_minute,
         tokens_per_minute=payload.tokens_per_minute,
+        daily_budget_usd=payload.daily_budget_usd,
+        monthly_budget_usd=payload.monthly_budget_usd,
     )
     session.add(team)
     try:
