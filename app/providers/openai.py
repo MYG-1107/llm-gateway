@@ -193,7 +193,10 @@ class OpenAIProvider:
             logger.warning("OpenAI rate limit reached")
             raise ProviderRateLimitError() from exc
         except (APITimeoutError, APIConnectionError) as exc:
-            logger.warning("OpenAI streaming connection or timeout failure (%s)", type(exc).__name__)
+            logger.warning(
+                "OpenAI streaming connection or timeout failure (%s)",
+                type(exc).__name__,
+            )
             raise ProviderUnavailableError() from exc
         except BadRequestError as exc:
             logger.info("OpenAI rejected a streaming request")
