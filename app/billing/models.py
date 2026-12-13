@@ -1,6 +1,6 @@
 """Persistent model pricing, budget windows, and request usage records."""
 
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from decimal import Decimal
 from uuid import uuid4
 
@@ -61,7 +61,7 @@ class BudgetWindow(Base):
         nullable=False,
     )
     period_type: Mapped[str] = mapped_column(String(12), nullable=False)
-    period_start: Mapped[object] = mapped_column(Date(), nullable=False)
+    period_start: Mapped[date] = mapped_column(Date(), nullable=False)
     reserved_amount_usd: Mapped[Decimal] = mapped_column(
         Numeric(18, 8), default=Decimal("0"), nullable=False
     )
@@ -101,8 +101,8 @@ class UsageRecord(Base):
     actual_cost_usd: Mapped[Decimal] = mapped_column(
         Numeric(18, 8), nullable=False, default=Decimal("0")
     )
-    daily_period_start: Mapped[object] = mapped_column(Date(), nullable=False)
-    monthly_period_start: Mapped[object] = mapped_column(Date(), nullable=False)
+    daily_period_start: Mapped[date] = mapped_column(Date(), nullable=False)
+    monthly_period_start: Mapped[date] = mapped_column(Date(), nullable=False)
     latency_ms: Mapped[int | None] = mapped_column(Integer, nullable=True)
     error_code: Mapped[str | None] = mapped_column(String(80), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
