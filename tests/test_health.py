@@ -14,19 +14,29 @@ def test_liveness_returns_ok(client: TestClient) -> None:
     assert response.json() == {"status": "ok"}
 
 
-def test_readiness_returns_configured_provider(client: TestClient) -> None:
+def test_readiness_checks_provider_database_and_redis(client: TestClient) -> None:
     response = client.get("/health/ready")
 
     assert response.status_code == 200
-    assert response.json() == {"status": "ready", "provider": "fake"}
+    assert response.json() == {
+        "status": "ready",
+        "provider": "fake",
+        "database": "ready",
+        "rate_limiter": "ready",
+    }
 
 
-def test_readiness_fails_without_provider_credentials() -> None:
-    settings = Settings(_env_file=None, openai_api_key=None)
+def test_readiness_fails_without_provider_credentials(settings: Settings) -> None:
+    settings = Settings(
+        _env_file=None,
+        openai_api_key=None,
+        database_url=settings.database_url,
+        admin_api_token="admin-test-token",
+    )
     application = create_app(settings=settings, provider=OpenAIProvider(settings))
 
-    with TestClient(application) as client:
-        response = client.get("/health/ready")
+    with TestClient(application) as test_client:
+        response = test_client.get("/health/ready")
 
     assert response.status_code == 503
     assert response.json()["detail"]["reason"] == "provider_not_configured"

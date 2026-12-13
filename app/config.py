@@ -22,6 +22,7 @@ class Settings(BaseSettings):
 
     default_provider: Literal["openai", "anthropic", "ollama"] = "openai"
     provider_timeout_seconds: float = Field(default=30.0, gt=0, le=300)
+    default_completion_max_tokens: int = Field(default=1024, gt=0, le=32768)
 
     openai_api_key: SecretStr | None = None
     openai_model: str = Field(default="gpt-4o-mini", min_length=1)
@@ -33,6 +34,11 @@ class Settings(BaseSettings):
 
     ollama_base_url: str = Field(default="http://localhost:11434", min_length=1)
     ollama_model: str = Field(default="llama3.2", min_length=1)
+
+    database_url: str = "sqlite+aiosqlite:///./llm_gateway.db"
+    redis_url: str = "redis://localhost:6379/0"
+    redis_key_prefix: str = "llm-gateway"
+    admin_api_token: SecretStr | None = None
 
     @property
     def has_openai_credentials(self) -> bool:

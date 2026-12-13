@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "llm-gateway"
-version = "0.2.0"
-description = "A multi-provider LLM gateway with a normalized API and production-minded foundations."
+version = "0.3.0"
+description = "A multi-provider LLM gateway with team authentication and distributed quotas."
 readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [
@@ -16,6 +16,11 @@ dependencies = [
     "openai>=1.30,<3.0",
     "anthropic>=0.40,<1.0",
     "httpx>=0.27,<1.0",
+    "sqlalchemy[asyncio]>=2.0,<3.0",
+    "asyncpg>=0.29,<1.0",
+    "aiosqlite>=0.20,<1.0",
+    "redis>=5.0,<7.0",
+    "alembic>=1.13,<2.0",
 ]
 
 [project.optional-dependencies]

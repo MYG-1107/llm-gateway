@@ -1,6 +1,7 @@
 """Liveness and readiness probes."""
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Request, status
+from sqlalchemy import text
 
 from app.api.v1.dependencies import get_chat_service
 from app.services.chat import ChatCompletionService
@@ -16,9 +17,10 @@ async def liveness() -> dict[str, str]:
 
 @router.get("/health/ready")
 async def readiness(
+    request: Request,
     service: ChatCompletionService = Depends(get_chat_service),
 ) -> dict[str, str]:
-    """Indicate whether the configured default provider can accept requests."""
+    """Check provider configuration and mandatory backing-service connectivity."""
     if not service.is_ready:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
@@ -27,4 +29,25 @@ async def readiness(
                 "reason": "provider_not_configured",
             },
         )
-    return {"status": "ready", "provider": service.provider.name}
+
+    try:
+        async with request.app.state.session_factory() as session:
+            await session.execute(text("SELECT 1"))
+        redis_ready = await request.app.state.rate_limiter.ping()
+    except Exception as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail={"status": "not_ready", "reason": "dependency_unavailable"},
+        ) from exc
+
+    if not redis_ready:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail={"status": "not_ready", "reason": "redis_unavailable"},
+        )
+    return {
+        "status": "ready",
+        "provider": service.provider.name,
+        "database": "ready",
+        "rate_limiter": "ready",
+    }

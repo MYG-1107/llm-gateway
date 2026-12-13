@@ -6,15 +6,21 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
+from redis.asyncio import Redis
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from app.api.v1.admin import router as admin_router
 from app.api.v1.health import router as health_router
 from app.api.v1.router import router as v1_router
 from app.config import Settings
+from app.database import create_database
 from app.providers.anthropic import AnthropicProvider
 from app.providers.base import ChatCompletionProvider
 from app.providers.errors import ProviderError
 from app.providers.ollama import OllamaProvider
 from app.providers.openai import OpenAIProvider
+from app.rate_limiting.base import RateLimiter
+from app.rate_limiting.redis_limiter import RedisTokenBucketLimiter
 from app.services.chat import ChatCompletionService
 
 
@@ -31,8 +37,11 @@ def create_app(
     settings: Settings | None = None,
     provider: ChatCompletionProvider | None = None,
     providers: dict[str, ChatCompletionProvider] | None = None,
+    *,
+    session_factory: async_sessionmaker[AsyncSession] | None = None,
+    rate_limiter: RateLimiter | None = None,
 ) -> FastAPI:
-    """Create an application; injected providers keep tests isolated."""
+    """Create an app with injectable providers, database sessions, and limiter."""
     if provider is not None and providers is not None:
         raise ValueError("Pass either provider or providers, not both.")
 
@@ -67,20 +76,47 @@ def create_app(
         default_models=default_models,
     )
 
+    database_engine = None
+    if session_factory is None:
+        database_engine, actual_session_factory = create_database(app_settings.database_url)
+    else:
+        actual_session_factory = session_factory
+
+    redis_client = None
+    if rate_limiter is None:
+        redis_client = Redis.from_url(
+            app_settings.redis_url,
+            encoding="utf-8",
+            decode_responses=True,
+        )
+        actual_rate_limiter: RateLimiter = RedisTokenBucketLimiter(
+            redis_client,
+            key_prefix=app_settings.redis_key_prefix,
+        )
+    else:
+        actual_rate_limiter = rate_limiter
+
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
         configure_logging(app_settings.log_level)
-        yield
-        await service.aclose()
+        try:
+            yield
+        finally:
+            await service.aclose()
+            await actual_rate_limiter.aclose()
+            if database_engine is not None:
+                await database_engine.dispose()
 
     application = FastAPI(
         title=app_settings.app_name,
-        version="0.2.0",
-        description="A provider-neutral API foundation for LLM applications.",
+        version="0.3.0",
+        description="A multi-provider LLM gateway with team authentication and rate limits.",
         lifespan=lifespan,
     )
     application.state.settings = app_settings
     application.state.chat_service = service
+    application.state.session_factory = actual_session_factory
+    application.state.rate_limiter = actual_rate_limiter
 
     @application.exception_handler(ProviderError)
     async def handle_provider_error(
@@ -101,6 +137,7 @@ def create_app(
 
     application.include_router(health_router)
     application.include_router(v1_router)
+    application.include_router(admin_router)
     return application
 
 

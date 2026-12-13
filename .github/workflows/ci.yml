@@ -13,6 +13,18 @@ jobs:
   quality:
     name: Lint and test
     runs-on: ubuntu-latest
+    services:
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 20
+    env:
+      REDIS_TEST_URL: redis://localhost:6379/1
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
@@ -29,6 +41,11 @@ jobs:
 
       - name: Run Ruff
         run: python -m ruff check .
+
+      - name: Validate database migrations
+        env:
+          DATABASE_URL: sqlite+aiosqlite:///./migration-ci.db
+        run: alembic upgrade head
 
       - name: Run tests
         run: python -m pytest --cov=app --cov-report=term-missing
