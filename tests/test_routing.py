@@ -2,6 +2,7 @@
 
 import asyncio
 import time
+from decimal import Decimal
 
 import pytest
 
@@ -46,6 +47,7 @@ def make_service(
     *,
     breaker: CircuitBreakerRegistry | None = None,
     retries: int = 0,
+    routing_strategy: str = "priority",
 ) -> ChatCompletionService:
     return ChatCompletionService(
         provider=None,
@@ -61,6 +63,7 @@ def make_service(
         retry_base_seconds=0,
         retry_max_seconds=0,
         circuit_breaker=breaker,
+        routing_strategy=routing_strategy,
     )
 
 
@@ -154,6 +157,61 @@ def test_fallback_order_deduplicates_primary_provider() -> None:
         ("openai", "primary-model"),
         ("anthropic", "fallback-model"),
     ]
+
+
+def test_lowest_cost_strategy_uses_estimated_cost_and_keeps_stable_ties() -> None:
+    primary = SequencedProvider("openai")
+    fallback = SequencedProvider("anthropic")
+    service = make_service(primary, fallback, routing_strategy="lowest_cost")
+    routes = service.resolve_routes(make_request())
+
+    ordered = service.order_routes(
+        routes,
+        route_costs={
+            ("openai", "primary-model"): Decimal("0.0005"),
+            ("anthropic", "fallback-model"): Decimal("0.0001"),
+        },
+    )
+    assert [(route.provider, route.model) for route in ordered] == [
+        ("anthropic", "fallback-model"),
+        ("openai", "primary-model"),
+    ]
+
+
+def test_lowest_cost_strategy_keeps_configured_order_when_costs_tie() -> None:
+    service = make_service(
+        SequencedProvider("openai"),
+        SequencedProvider("anthropic"),
+        routing_strategy="lowest_cost",
+    )
+    routes = service.resolve_routes(make_request())
+    ordered = service.order_routes(
+        routes,
+        route_costs={
+            ("openai", "primary-model"): Decimal("0.0001"),
+            ("anthropic", "fallback-model"): Decimal("0.0001"),
+        },
+    )
+    assert [route.provider for route in ordered] == ["openai", "anthropic"]
+
+
+def test_lowest_latency_strategy_uses_successful_ewma_samples() -> None:
+    service = make_service(
+        SequencedProvider("openai"),
+        SequencedProvider("anthropic"),
+        routing_strategy="lowest_latency",
+    )
+    routes = service.resolve_routes(make_request())
+
+    # First sample initializes each EWMA; the faster fallback is selected next.
+    service.record_attempt_latency(routes[0], 0.300)
+    service.record_attempt_latency(routes[1], 0.100)
+    ordered = service.order_routes(routes)
+    assert [route.provider for route in ordered] == ["anthropic", "openai"]
+
+    service.record_attempt_latency(routes[1], 0.500)
+    updated = service._latency_ewma_ms[("anthropic", "fallback-model")]
+    assert updated == pytest.approx(180.0)
 
 
 def test_cancelled_half_open_probe_releases_its_lease() -> None:
