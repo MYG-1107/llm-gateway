@@ -127,6 +127,7 @@ def test_open_circuit_blocks_requests_and_half_open_probe_recovers() -> None:
         recovery_timeout_seconds=0.02,
     )
     service = make_service(primary, fallback, breaker=breaker)
+    service.fallback_providers = []
 
     with pytest.raises(ProviderUnavailableError):
         asyncio.run(service.complete_with_route(make_request()))
