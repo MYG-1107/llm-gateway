@@ -2,7 +2,7 @@
 
 from typing import Literal
 
-from pydantic import Field, SecretStr
+from pydantic import Field, SecretStr, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -19,6 +19,9 @@ class Settings(BaseSettings):
     app_name: str = "LLM Gateway"
     app_env: str = "development"
     log_level: str = "INFO"
+    allowed_hosts: list[str] = Field(default_factory=lambda: ["*"])
+    max_request_body_bytes: int = Field(default=1_048_576, ge=1024, le=10_485_760)
+    hsts_enabled: bool = False
 
     otel_service_name: str = Field(default="llm-gateway", min_length=1, max_length=120)
     otel_exporter_otlp_endpoint: str | None = None
@@ -54,6 +57,42 @@ class Settings(BaseSettings):
     redis_url: str = "redis://localhost:6379/0"
     redis_key_prefix: str = "llm-gateway"
     admin_api_token: SecretStr | None = None
+
+    @model_validator(mode="after")
+    def validate_production_security(self) -> "Settings":
+        """Require explicit host and strong secret configuration in production."""
+        if self.app_env.strip().lower() == "production":
+            if not self.admin_api_token:
+                raise ValueError("ADMIN_API_TOKEN is required in production.")
+            admin_secret = self.admin_api_token.get_secret_value()
+            if len(admin_secret) < 32 or admin_secret.lower().startswith(
+                ("replace-", "change-", "example-", "your-")
+            ):
+                raise ValueError(
+                    "ADMIN_API_TOKEN must be a non-placeholder secret "
+                    "of at least 32 characters."
+                )
+            if not self.allowed_hosts or "*" in self.allowed_hosts:
+                raise ValueError(
+                    "ALLOWED_HOSTS must list explicit hostnames in production."
+                )
+
+            metrics_secret = (
+                self.metrics_bearer_token.get_secret_value().strip()
+                if self.metrics_bearer_token
+                else ""
+            )
+            if metrics_secret and (
+                len(metrics_secret) < 32
+                or metrics_secret.lower().startswith(
+                    ("replace-", "change-", "example-", "your-")
+                )
+            ):
+                raise ValueError(
+                    "METRICS_BEARER_TOKEN must be a non-placeholder secret "
+                    "of at least 32 characters."
+                )
+        return self
 
     @property
     def has_openai_credentials(self) -> bool:

@@ -12,6 +12,7 @@ from opentelemetry.context import attach, detach
 from opentelemetry.propagate import extract
 from opentelemetry.trace import Status, StatusCode
 from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
+from starlette.middleware.trustedhost import TrustedHostMiddleware
 from redis.asyncio import Redis
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -33,6 +34,7 @@ from app.observability.tracing import create_tracer_provider
 from app.rate_limiting.base import RateLimiter
 from app.rate_limiting.redis_limiter import RedisTokenBucketLimiter
 from app.resilience.circuit_breaker import CircuitBreakerRegistry
+from app.security.middleware import RequestBodyLimitMiddleware
 from app.services.chat import ChatCompletionService
 
 
@@ -142,12 +144,16 @@ def create_app(
             tracer_provider.force_flush(timeout_millis=5000)
             tracer_provider.shutdown()
 
+    is_production = app_settings.app_env.strip().lower() == "production"
     application = FastAPI(
         title=app_settings.app_name,
-        version="0.6.0",
+        version="0.7.0",
         description=(
             "A multi-provider LLM gateway with budgets, routing, resilience, and observability."
         ),
+        docs_url=None if is_production else "/docs",
+        redoc_url=None if is_production else "/redoc",
+        openapi_url=None if is_production else "/openapi.json",
         lifespan=lifespan,
     )
     application.state.settings = app_settings
@@ -238,6 +244,16 @@ def create_app(
                     span.set_attribute("http.response.status_code", status_code)
                     if status_code >= 500:
                         span.set_status(Status(StatusCode.ERROR, "server_error"))
+                    response.headers["X-Content-Type-Options"] = "nosniff"
+                    response.headers["X-Frame-Options"] = "DENY"
+                    response.headers["Referrer-Policy"] = "no-referrer"
+                    response.headers["Permissions-Policy"] = (
+                        "camera=(), microphone=(), geolocation=()"
+                    )
+                    if app_settings.hsts_enabled:
+                        response.headers["Strict-Transport-Security"] = (
+                            "max-age=31536000; includeSubDomains"
+                        )
                     return response
                 except Exception:
                     span.set_status(Status(StatusCode.ERROR, "internal_server_error"))
@@ -253,6 +269,15 @@ def create_app(
                     status_code=status_code,
                     duration_seconds=time.perf_counter() - started_at,
                 )
+
+    application.add_middleware(
+        TrustedHostMiddleware,
+        allowed_hosts=app_settings.allowed_hosts,
+    )
+    application.add_middleware(
+        RequestBodyLimitMiddleware,
+        max_body_bytes=app_settings.max_request_body_bytes,
+    )
 
     @application.get("/metrics", include_in_schema=False)
     async def prometheus_metrics(request: Request) -> Response:
