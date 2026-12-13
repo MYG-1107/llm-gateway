@@ -95,7 +95,7 @@ class ChatCompletionService:
         self.routing_strategy = routing_strategy
         self.latency_ewma_alpha = latency_ewma_alpha
         self.routing_telemetry = routing_telemetry or RoutingTelemetry(
-            ewma_alpha=latency_ewma_alpha
+            latency_ewma_alpha=latency_ewma_alpha
         )
 
     @property
