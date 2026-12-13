@@ -2,6 +2,7 @@
 
 import json
 
+import pytest
 from fastapi.testclient import TestClient
 
 from app.providers.errors import ProviderRateLimitError
@@ -82,6 +83,22 @@ def test_streaming_chat_returns_openai_compatible_sse_and_settles_usage(
         "completion_tokens": 8,
         "total_tokens": 18,
     }
+
+    from datetime import datetime, timezone
+
+    today = datetime.now(timezone.utc).date().isoformat()
+    usage_report = client.get(
+        f"/admin/v1/teams/{client.team_id}/usage",
+        params={"start_date": today, "end_date": today},
+        headers={"X-Admin-Token": "admin-test-token"},
+    )
+    assert usage_report.status_code == 200
+    summary = usage_report.json()["summary"]
+    assert summary["request_count"] == 1
+    assert summary["successful_requests"] == 1
+    assert summary["prompt_tokens"] == 10
+    assert summary["completion_tokens"] == 8
+    assert float(summary["actual_cost_usd"]) == pytest.approx(0.000026)
 
 
 def test_streaming_provider_failure_emits_sse_error_and_refunds_reservation(
