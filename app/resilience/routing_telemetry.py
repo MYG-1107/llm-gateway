@@ -74,6 +74,7 @@ class RoutingTelemetry:
         self._key_prefix = key_prefix
         self._alpha = ewma_alpha
         self._ttl = observation_ttl_seconds
+        self.observation_ttl_seconds = observation_ttl_seconds
         self._lock = asyncio.Lock()
         self._memory: dict[tuple[str, str], dict[str, float | int]] = {}
 
@@ -110,12 +111,16 @@ class RoutingTelemetry:
             },
         )
         previous_rate = float(entry["failure_rate"])
-        entry["failure_rate"] = (
-            (1 - self._alpha) * previous_rate
-            if success
-            else self._alpha + (1 - self._alpha) * previous_rate
-        )
-        entry["attempts"] = int(entry["attempts"]) + 1
+        previous_attempts = int(entry["attempts"])
+        if previous_attempts == 0:
+            entry["failure_rate"] = 0.0 if success else 1.0
+        else:
+            entry["failure_rate"] = (
+                (1 - self._alpha) * previous_rate
+                if success
+                else self._alpha + (1 - self._alpha) * previous_rate
+            )
+        entry["attempts"] = previous_attempts + 1
         if success:
             entry["successes"] = int(entry["successes"]) + 1
             entry["latency_samples"] = int(entry["latency_samples"]) + 1
