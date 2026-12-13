@@ -2,7 +2,7 @@
 
 import logging
 
-from opentelemetry.sdk.resources import DEPLOYMENT_ENVIRONMENT, SERVICE_NAME, Resource
+from opentelemetry.sdk.resources import Resource
 from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.sampling import ParentBased, TraceIdRatioBased
 from opentelemetry.sdk.trace.export import BatchSpanProcessor
@@ -29,8 +29,8 @@ def create_tracer_provider(settings: Settings) -> TracerProvider:
     """Create an app-scoped SDK provider, optionally exporting OTLP over HTTP."""
     resource = Resource.create(
         {
-            SERVICE_NAME: settings.otel_service_name,
-            DEPLOYMENT_ENVIRONMENT: settings.app_env,
+            "service.name": settings.otel_service_name,
+            "deployment.environment.name": settings.app_env,
         }
     )
     provider = TracerProvider(
