@@ -1,6 +1,7 @@
 """OpenAI implementation of the provider contract."""
 
 import logging
+from collections.abc import AsyncIterator
 from typing import Any
 
 from openai import (
@@ -15,6 +16,7 @@ from openai import (
 )
 
 from app.config import Settings
+from app.providers.base import ProviderStreamChunk
 from app.providers.errors import (
     ProviderConfigurationError,
     ProviderRateLimitError,
@@ -134,6 +136,82 @@ class OpenAIProvider:
                 total_tokens=usage.total_tokens if usage else 0,
             ),
         )
+
+    async def stream(
+        self,
+        request: ChatCompletionRequest,
+    ) -> AsyncIterator[ProviderStreamChunk]:
+        """Stream OpenAI deltas and request the final provider-reported usage chunk."""
+        client = self._get_client()
+        model = request.model or self._default_model
+        payload: dict[str, Any] = {
+            "model": model,
+            "messages": [
+                {"role": message.role, "content": message.content}
+                for message in request.messages
+            ],
+        }
+        if request.temperature is not None:
+            payload["temperature"] = request.temperature
+        if request.max_tokens is not None:
+            payload["max_tokens"] = request.max_tokens
+
+        stream = None
+        try:
+            stream = await client.chat.completions.create(
+                **payload,
+                stream=True,
+                stream_options={"include_usage": True},
+            )
+            async for chunk in stream:
+                usage = None
+                if chunk.usage is not None:
+                    usage = TokenUsage(
+                        prompt_tokens=chunk.usage.prompt_tokens or 0,
+                        completion_tokens=chunk.usage.completion_tokens or 0,
+                        total_tokens=chunk.usage.total_tokens or 0,
+                    )
+                choice = chunk.choices[0] if chunk.choices else None
+                delta = getattr(choice, "delta", None) if choice is not None else None
+                content = getattr(delta, "content", None) if delta is not None else None
+                finish_reason = (
+                    getattr(choice, "finish_reason", None) if choice is not None else None
+                )
+                if content is not None or finish_reason is not None or usage is not None:
+                    yield ProviderStreamChunk(
+                        content=content,
+                        finish_reason=finish_reason,
+                        usage=usage,
+                        response_id=getattr(chunk, "id", None),
+                        created=getattr(chunk, "created", None),
+                        model=getattr(chunk, "model", None) or model,
+                    )
+        except AuthenticationError as exc:
+            logger.warning("OpenAI authentication failed")
+            raise ProviderConfigurationError() from exc
+        except RateLimitError as exc:
+            logger.warning("OpenAI rate limit reached")
+            raise ProviderRateLimitError() from exc
+        except (APITimeoutError, APIConnectionError) as exc:
+            logger.warning("OpenAI streaming connection or timeout failure (%s)", type(exc).__name__)
+            raise ProviderUnavailableError() from exc
+        except BadRequestError as exc:
+            logger.info("OpenAI rejected a streaming request")
+            raise ProviderRequestError() from exc
+        except APIStatusError as exc:
+            if exc.status_code in (401, 403):
+                raise ProviderConfigurationError() from exc
+            if exc.status_code == 429:
+                raise ProviderRateLimitError() from exc
+            if exc.status_code >= 500:
+                raise ProviderUnavailableError() from exc
+            raise ProviderRequestError() from exc
+        except APIError as exc:
+            logger.warning("OpenAI streaming API error (%s)", type(exc).__name__)
+            raise ProviderUnavailableError() from exc
+        finally:
+            if stream is not None:
+                await stream.close()
 
     async def aclose(self) -> None:
         """Close the SDK's async HTTP client if it was initialized."""
