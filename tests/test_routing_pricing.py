@@ -71,9 +71,14 @@ def test_routing_strategy_defaults_to_priority_and_rejects_unknown_values() -> N
     import pytest
     from pydantic import ValidationError
 
-    assert Settings(_env_file=None).routing_strategy == "priority"
+    defaults = Settings(_env_file=None)
+    assert defaults.routing_strategy == "priority"
+    assert defaults.routing_failure_ewma_alpha == 0.2
+    assert defaults.routing_observation_ttl_seconds == 3600
     with pytest.raises(ValidationError):
         Settings(_env_file=None, routing_strategy="random")
+    with pytest.raises(ValidationError):
+        Settings(_env_file=None, routing_observation_ttl_seconds=30)
 
 
 def test_priority_strategy_does_not_reorder_routes() -> None:
