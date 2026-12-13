@@ -42,5 +42,10 @@ jobs:
       - name: Run Ruff
         run: python -m ruff check .
 
+      - name: Validate database migrations
+        env:
+          DATABASE_URL: sqlite+aiosqlite:///./migration-ci.db
+        run: alembic upgrade head
+
       - name: Run tests
         run: python -m pytest --cov=app --cov-report=term-missing
