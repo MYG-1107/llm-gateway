@@ -4,9 +4,9 @@ A multi-provider LLM gateway built with FastAPI. It provides one normalized chat
 API for OpenAI, Anthropic Claude, and Ollama, with team API-key authentication, distributed
 request/token quotas, persistent usage accounting, and daily/monthly spending budgets.
 
-> **Status:** Phase 8. The gateway includes provider adapters, team authentication, Redis quotas,
-> budgets, provider failover, circuit breakers, OpenTelemetry, Prometheus, Grafana, production
-> hardening, cost/latency-aware routing, and a cost-capped dataset-based evaluation workflow.
+> **Status:** Phase 8 is implemented; Phase 9 is in review. The gateway includes provider adapters,
+> team authentication, Redis quotas, budgets, provider failover, circuit breakers, OpenTelemetry,
+> Prometheus, Grafana, production hardening, evaluation, and distributed routing telemetry.
 
 ## Features
 
@@ -22,6 +22,7 @@ request/token quotas, persistent usage accounting, and daily/monthly spending bu
   and latency.
 - Ordered provider fallback, bounded exponential retries, and per-provider circuit breakers.
 - Configurable priority, lowest-estimated-cost, and lowest-observed-latency route ordering.
+- Redis-shared provider/model latency and transient-failure EWMAs, with TTL expiry and bounded local fallback.
 - Dataset-based evaluation with lexical quality signals, provider latency, token usage, and cost reports.
 - Evaluation CLI requires explicit live-call opt-in, active model prices, and a preflight spend ceiling.
 - Redis-coordinated circuit state with a single half-open recovery probe across gateway workers.
@@ -301,7 +302,8 @@ updates. An explicit provider in a request bypasses cross-provider fallback, but
 breaker and transient retry policy still apply.
 
 Administrators can inspect provider configuration, circuit state, the active routing strategy, and
-per-worker EWMA latency estimates for each provider's configured default model:
+shared latency/failure observations for each provider's configured default model. The response
+includes sample counts, observation age, and the configured expiry window:
 
 ~~~bash
 curl http://localhost:8000/admin/v1/provider-health \
@@ -315,15 +317,22 @@ Set ROUTING_STRATEGY to one of the following values:
 | Strategy | Behaviour |
 |---|---|
 | priority | Default. Uses DEFAULT_PROVIDER and the configured FALLBACK_PROVIDERS order. |
-| lowest_cost | Ranks route candidates by estimated cost for the current prompt estimate and output-token ceiling, using active model prices. |
-| lowest_latency | Ranks candidates by successful-completion latency EWMA observed by this gateway worker. Candidates without samples retain configured order behind measured candidates. |
+| lowest_cost | Ranks healthy route candidates by observed transient-failure rate, then estimated request cost using active model prices. |
+| lowest_latency | Ranks by circuit health, observed transient-failure EWMA, then successful-completion latency EWMA shared through Redis. Candidates without fresh observations retain configured order behind measured candidates. |
+
+Optimized strategies put closed circuits before half-open circuits and open circuits. For
+lowest_cost, a lower observed transient-failure rate is preferred before estimated price. For
+lowest_latency, fresh measured candidates remain ahead of unmeasured candidates; within those
+groups, lower failure rate and then lower successful-latency EWMA are preferred. Missing or
+expired observations do not add a failure penalty. Priority mode always preserves configured order.
 
 The gateway reserves budget for the most expensive configured fallback candidate even when
 lowest_cost selects a cheaper primary route. This preserves the existing failover budget-safety
 invariant. Cost ordering is based on configured price records and the gateway's UTF-8 prompt-token
-estimate; it is not a provider-side quote. lowest_latency observations are process-local,
-reset on restart, and are not shared across replicas. Use priority where cold-start or
-cross-worker consistency is more important than adapting to recent latency.
+estimate; it is not a provider-side quote. Latency and failure observations are shared across
+workers through Redis and expire after ROUTING_OBSERVATION_TTL_SECONDS (one hour by default).
+When Redis is unavailable, a bounded worker-local cache is used; it is not shared across replicas
+and is lost when that worker restarts.
 
 ### Dataset-based quality and cost evaluation
 
@@ -512,6 +521,8 @@ pricing before enabling that model for client traffic.
 | FALLBACK_PROVIDERS | [] | Ordered JSON list of fallback providers |
 | ROUTING_STRATEGY | priority | priority, lowest_cost, or lowest_latency |
 | ROUTING_LATENCY_EWMA_ALPHA | 0.2 | EWMA update weight for successful route latency samples |
+| ROUTING_FAILURE_EWMA_ALPHA | 0.2 | EWMA update weight for transient provider failures |
+| ROUTING_OBSERVATION_TTL_SECONDS | 3600 | Redis/local observation freshness window (60–86400 seconds) |
 | PROVIDER_RETRY_ATTEMPTS | 1 | Retries per provider for transient failures |
 | PROVIDER_RETRY_BASE_SECONDS | 0.25 | Initial retry backoff |
 | PROVIDER_RETRY_MAX_SECONDS | 2 | Maximum retry backoff |
@@ -567,7 +578,8 @@ charges.
 6. **Phase 6 — Observability:** OpenTelemetry traces, Prometheus metrics, and Grafana dashboards. Implemented.
 7. **Phase 7 — Verification and deployment:** resilience tests, load tests, hardening, CI/CD,
    and deployment documentation. Implemented.
-8. **Phase 8 — Evaluation and optimization:** JSONL evaluation, heuristic quality metrics, cost-aware routing, and per-worker latency-aware routing. Implemented.
+8. **Phase 8 — Evaluation and optimization:** JSONL evaluation, heuristic quality metrics, cost-aware routing, and latency-aware routing. Implemented.
+9. **Phase 9 — Distributed routing intelligence:** shared latency/failure telemetry, circuit-aware route ordering, stale-observation expiry, and admin diagnostics. In review.
 
 ## Security boundary
 

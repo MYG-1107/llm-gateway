@@ -129,7 +129,7 @@ async def create_chat_completion(
                 estimated_input_tokens=estimated_input_tokens,
                 max_output_tokens=effective_payload.max_tokens or 0,
             )
-        routes = service.order_routes(routes, route_costs=route_costs)
+        routes = await service.order_routes(routes, route_costs=route_costs)
         primary_route = routes[0]
         reservation = await billing.reserve(
             session,
