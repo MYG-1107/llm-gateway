@@ -146,7 +146,7 @@ def test_admin_can_update_model_pricing(client) -> None:
         "/admin/v1/model-pricing",
         headers=ADMIN_HEADERS,
         json={
-            "provider": "fake",
+            "provider": "openai",
             "model": "test-model",
             "input_price_per_million_usd": "3.5",
             "output_price_per_million_usd": "7.25",
