@@ -259,6 +259,30 @@ def test_optimized_routes_put_open_circuits_after_closed_candidates() -> None:
     asyncio.run(run())
 
 
+def test_provider_health_exposes_fresh_routing_observations() -> None:
+    async def run() -> None:
+        service = make_service(
+            SequencedProvider("openai"),
+            SequencedProvider("anthropic"),
+            routing_strategy="lowest_latency",
+        )
+        await service.routing_telemetry.record_success("openai", "primary-model", 0.075)
+        await service.routing_telemetry.record_failure("openai", "primary-model")
+
+        health = await service.provider_health()
+        providers = {item["provider"]: item for item in health["providers"]}
+        primary = providers["openai"]
+
+        assert health["routing_observation_scope"] == "worker_local_only"
+        assert primary["routing_observation_model"] == "primary-model"
+        assert primary["observed_latency_ewma_ms"] == pytest.approx(75.0)
+        assert primary["observed_failure_rate"] == pytest.approx(0.2)
+        assert primary["routing_attempts"] == 2
+        assert primary["routing_observation_age_seconds"] is not None
+
+    asyncio.run(run())
+
+
 def test_cancelled_half_open_probe_releases_its_lease() -> None:
     class BlockingProvider(FakeProvider):
         def __init__(self) -> None:
