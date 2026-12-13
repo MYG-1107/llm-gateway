@@ -23,6 +23,20 @@ def test_successful_request_persists_actual_usage_and_cost(
     assert response.status_code == 200
     assert fake_provider.last_request is not None
 
+    # Updating a list price must not rewrite the rate snapshot on this completed request.
+    price_update = client.put(
+        "/admin/v1/model-pricing",
+        headers=ADMIN_HEADERS,
+        json={
+            "provider": "fake",
+            "model": "test-model",
+            "input_price_per_million_usd": "99",
+            "output_price_per_million_usd": "99",
+            "is_active": True,
+        },
+    )
+    assert price_update.status_code == 200
+
     report = client.get(
         f"/admin/v1/teams/{client.team_id}/usage",
         headers=ADMIN_HEADERS,
