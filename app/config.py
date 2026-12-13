@@ -20,6 +20,12 @@ class Settings(BaseSettings):
     app_env: str = "development"
     log_level: str = "INFO"
 
+    otel_service_name: str = Field(default="llm-gateway", min_length=1, max_length=120)
+    otel_exporter_otlp_endpoint: str | None = None
+    otel_exporter_otlp_headers: SecretStr | None = None
+    otel_trace_sample_ratio: float = Field(default=1.0, ge=0.0, le=1.0)
+    metrics_bearer_token: SecretStr | None = None
+
     default_provider: Literal["openai", "anthropic", "ollama"] = "openai"
     fallback_providers: list[Literal["openai", "anthropic", "ollama"]] = Field(
         default_factory=list

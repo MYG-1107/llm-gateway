@@ -1,0 +1,16 @@
+global:
+  scrape_interval: 15s
+  evaluation_interval: 15s
+
+scrape_configs:
+  - job_name: llm-gateway
+    metrics_path: /metrics
+    scrape_timeout: 10s
+    authorization:
+      type: Bearer
+      credentials: "${METRICS_BEARER_TOKEN}"
+    static_configs:
+      - targets:
+          - gateway:8000
+        labels:
+          service: llm-gateway

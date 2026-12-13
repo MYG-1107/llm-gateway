@@ -1,0 +1,113 @@
+{
+  "uid": "llm-gateway-overview",
+  "title": "LLM Gateway Overview",
+  "tags": ["llm-gateway", "observability"],
+  "timezone": "browser",
+  "schemaVersion": 39,
+  "version": 1,
+  "refresh": "15s",
+  "time": {
+    "from": "now-6h",
+    "to": "now"
+  },
+  "panels": [
+    {
+      "id": 1,
+      "title": "HTTP Requests / Second",
+      "type": "timeseries",
+      "gridPos": {"h": 8, "w": 12, "x": 0, "y": 0},
+      "targets": [
+        {"expr": "sum(rate(llm_gateway_http_requests_total[5m]))", "legendFormat": "requests/s"}
+      ]
+    },
+    {
+      "id": 2,
+      "title": "HTTP Error Rate",
+      "type": "timeseries",
+      "gridPos": {"h": 8, "w": 12, "x": 12, "y": 0},
+      "targets": [
+        {"expr": "sum(rate(llm_gateway_http_requests_total{status_code=~\"5..\"}[5m])) / clamp_min(sum(rate(llm_gateway_http_requests_total[5m])), 1)", "legendFormat": "5xx ratio"}
+      ],
+      "fieldConfig": {"defaults": {"unit": "percentunit"}, "overrides": []}
+    },
+    {
+      "id": 3,
+      "title": "HTTP Latency P95",
+      "type": "timeseries",
+      "gridPos": {"h": 8, "w": 12, "x": 0, "y": 8},
+      "targets": [
+        {"expr": "histogram_quantile(0.95, sum by (le, route) (rate(llm_gateway_http_request_duration_seconds_bucket[5m])))", "legendFormat": "{{route}}"}
+      ],
+      "fieldConfig": {"defaults": {"unit": "s"}, "overrides": []}
+    },
+    {
+      "id": 4,
+      "title": "Provider Attempt Latency P95",
+      "type": "timeseries",
+      "gridPos": {"h": 8, "w": 12, "x": 12, "y": 8},
+      "targets": [
+        {"expr": "histogram_quantile(0.95, sum by (le, provider) (rate(llm_gateway_provider_attempt_duration_seconds_bucket[5m])))", "legendFormat": "{{provider}}"}
+      ],
+      "fieldConfig": {"defaults": {"unit": "s"}, "overrides": []}
+    },
+    {
+      "id": 5,
+      "title": "Provider Failures / Second",
+      "type": "timeseries",
+      "gridPos": {"h": 8, "w": 12, "x": 0, "y": 16},
+      "targets": [
+        {"expr": "sum by (provider, error_code) (rate(llm_gateway_provider_failures_total[5m]))", "legendFormat": "{{provider}} / {{error_code}}"}
+      ]
+    },
+    {
+      "id": 6,
+      "title": "Provider Fallbacks / Second",
+      "type": "timeseries",
+      "gridPos": {"h": 8, "w": 12, "x": 12, "y": 16},
+      "targets": [
+        {"expr": "sum by (from_provider, to_provider) (rate(llm_gateway_provider_fallbacks_total[5m]))", "legendFormat": "{{from_provider}} → {{to_provider}}"}
+      ]
+    },
+    {
+      "id": 7,
+      "title": "Token Usage / Second",
+      "type": "timeseries",
+      "gridPos": {"h": 8, "w": 12, "x": 0, "y": 24},
+      "targets": [
+        {"expr": "sum by (provider, direction) (rate(llm_gateway_tokens_total[5m]))", "legendFormat": "{{provider}} / {{direction}}"}
+      ]
+    },
+    {
+      "id": 8,
+      "title": "Actual Cost / Hour (USD)",
+      "type": "timeseries",
+      "gridPos": {"h": 8, "w": 12, "x": 12, "y": 24},
+      "targets": [
+        {"expr": "sum by (provider) (increase(llm_gateway_cost_usd_total[1h]))", "legendFormat": "{{provider}}"}
+      ],
+      "fieldConfig": {"defaults": {"unit": "currencyUSD"}, "overrides": []}
+    },
+    {
+      "id": 9,
+      "title": "Provider Circuit State",
+      "type": "stat",
+      "gridPos": {"h": 7, "w": 12, "x": 0, "y": 32},
+      "targets": [
+        {"expr": "llm_gateway_provider_circuit_state == 1", "legendFormat": "{{provider}} / {{state}}"}
+      ],
+      "options": {"reduceOptions": {"calcs": ["lastNotNull"], "fields": "", "values": false}, "orientation": "horizontal", "textMode": "name"}
+    },
+    {
+      "id": 10,
+      "title": "Rate Limit and Budget Rejections / Second",
+      "type": "timeseries",
+      "gridPos": {"h": 7, "w": 12, "x": 12, "y": 32},
+      "targets": [
+        {"expr": "rate(llm_gateway_rate_limit_rejections_total[5m])", "legendFormat": "rate limits"},
+        {"expr": "rate(llm_gateway_budget_rejections_total[5m])", "legendFormat": "budgets"}
+      ]
+    }
+  ],
+  "templating": {"list": []},
+  "annotations": {"list": []}
+}

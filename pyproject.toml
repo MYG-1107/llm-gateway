@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "llm-gateway"
-version = "0.5.0"
-description = "A multi-provider LLM gateway with team authentication, budgets, routing, and resilience."
+version = "0.6.0"
+description = "A multi-provider LLM gateway with routing, resilience, budgets, and observability."
 readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [
@@ -21,6 +21,10 @@ dependencies = [
     "aiosqlite>=0.20,<1.0",
     "redis>=5.0,<7.0",
     "alembic>=1.13,<2.0",
+    "prometheus-client>=0.20,<1.0",
+    "opentelemetry-api>=1.27,<2.0",
+    "opentelemetry-sdk>=1.27,<2.0",
+    "opentelemetry-exporter-otlp-proto-http>=1.27,<2.0",
 ]
 
 [project.optional-dependencies]

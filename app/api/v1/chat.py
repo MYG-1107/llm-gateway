@@ -62,6 +62,7 @@ async def create_chat_completion(
     settings = request.app.state.settings
     limiter: RateLimiter = request.app.state.rate_limiter
     billing: UsageBillingService = request.app.state.billing_service
+    metrics = request.app.state.gateway_metrics
 
     routes = resolve_routes(payload, service)
     primary_route = routes[0]
@@ -82,6 +83,7 @@ async def create_chat_completion(
         estimated_tokens=rate_token_reservation,
     )
     if not decision.allowed:
+        metrics.record_rate_limit_rejection()
         raise rate_limit_exception(decision)
 
     estimated_input_tokens = estimate_input_tokens(effective_payload.messages)
@@ -95,7 +97,9 @@ async def create_chat_completion(
             max_output_tokens=effective_payload.max_tokens or 0,
             routing_candidates=[(route.provider, route.model) for route in routes],
         )
-    except BillingError:
+    except BillingError as exc:
+        if getattr(exc, "error_code", None) == "team_budget_exceeded":
+            metrics.record_budget_rejection()
         await limiter.refund_tokens(
             team_id=team.id,
             tokens=rate_token_reservation,
@@ -133,7 +137,7 @@ async def create_chat_completion(
 
     latency_ms = int((time.perf_counter() - started_at) * 1000)
     response = outcome.response
-    await billing.settle_success(
+    actual_cost = await billing.settle_success(
         session,
         reservation=reservation,
         prompt_tokens=response.usage.prompt_tokens,
@@ -141,6 +145,12 @@ async def create_chat_completion(
         latency_ms=latency_ms,
         provider=outcome.provider,
         model=outcome.model,
+    )
+    metrics.record_completion(
+        provider=outcome.provider,
+        prompt_tokens=response.usage.prompt_tokens,
+        completion_tokens=response.usage.completion_tokens,
+        actual_cost_usd=float(actual_cost),
     )
 
     actual_rate_tokens = response.usage.total_tokens

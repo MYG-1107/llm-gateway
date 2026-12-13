@@ -1,11 +1,17 @@
 """FastAPI application entry point and factory."""
 
+import hmac
 import logging
+import time
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI, Request
-from fastapi.responses import JSONResponse
+from fastapi import FastAPI, HTTPException, Request, status
+from fastapi.responses import JSONResponse, Response
+from opentelemetry.context import attach, detach
+from opentelemetry.propagate import extract
+from opentelemetry.trace import Status, StatusCode
+from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
 from redis.asyncio import Redis
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -22,6 +28,8 @@ from app.providers.base import ChatCompletionProvider
 from app.providers.errors import ProviderError
 from app.providers.ollama import OllamaProvider
 from app.providers.openai import OpenAIProvider
+from app.observability.metrics import GatewayMetrics
+from app.observability.tracing import create_tracer_provider
 from app.rate_limiting.base import RateLimiter
 from app.rate_limiting.redis_limiter import RedisTokenBucketLimiter
 from app.resilience.circuit_breaker import CircuitBreakerRegistry
@@ -92,6 +100,11 @@ def create_app(
         failure_threshold=app_settings.circuit_breaker_failure_threshold,
         recovery_timeout_seconds=app_settings.circuit_breaker_recovery_seconds,
     )
+    gateway_metrics = GatewayMetrics()
+    for provider_name in provider_registry:
+        gateway_metrics.set_circuit_state(provider_name, "unknown")
+    tracer_provider = create_tracer_provider(app_settings)
+
     service = ChatCompletionService(
         provider=None,
         default_model=default_models.get(default_provider, app_settings.openai_model),
@@ -103,6 +116,8 @@ def create_app(
         retry_base_seconds=app_settings.provider_retry_base_seconds,
         retry_max_seconds=app_settings.provider_retry_max_seconds,
         circuit_breaker=circuit_breaker,
+        metrics=gateway_metrics,
+        tracer=tracer_provider.get_tracer("llm_gateway.providers"),
     )
 
     database_engine = None
@@ -115,19 +130,23 @@ def create_app(
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
         configure_logging(app_settings.log_level)
         try:
+            # Read the shared Redis circuit state so metrics reflect persisted state
+            # immediately after a worker starts.
+            await service.provider_health()
             yield
         finally:
             await service.aclose()
             await actual_rate_limiter.aclose()
             if database_engine is not None:
                 await database_engine.dispose()
+            tracer_provider.force_flush(timeout_millis=5000)
+            tracer_provider.shutdown()
 
     application = FastAPI(
         title=app_settings.app_name,
-        version="0.5.0",
+        version="0.6.0",
         description=(
-            "A multi-provider LLM gateway with team quotas, budgets, provider routing, "
-            "and resilience controls."
+            "A multi-provider LLM gateway with budgets, routing, resilience, and observability."
         ),
         lifespan=lifespan,
     )
@@ -136,6 +155,8 @@ def create_app(
     application.state.session_factory = actual_session_factory
     application.state.rate_limiter = actual_rate_limiter
     application.state.circuit_breaker = circuit_breaker
+    application.state.gateway_metrics = gateway_metrics
+    application.state.tracer_provider = tracer_provider
     application.state.billing_service = UsageBillingService(
         reservation_ttl_seconds=app_settings.budget_reservation_ttl_seconds
     )
@@ -178,6 +199,95 @@ def create_app(
     application.include_router(v1_router)
     application.include_router(admin_router)
     application.include_router(billing_admin_router)
+
+    http_tracer = tracer_provider.get_tracer("llm_gateway.http")
+
+    @application.middleware("http")
+    async def collect_http_metrics(request: Request, call_next):
+        """Trace matched routes while excluding raw paths, queries, and headers."""
+        started_at = time.perf_counter()
+        gateway_metrics.http_requests_in_progress.inc()
+        status_code = 500
+        route_template = "unmatched"
+
+        # Only W3C trace context is extracted; arbitrary baggage and request headers
+        # are not copied into spans.
+        carrier = {}
+        traceparent = request.headers.get("traceparent")
+        tracestate = request.headers.get("tracestate")
+        if traceparent:
+            carrier["traceparent"] = traceparent
+        if tracestate:
+            carrier["tracestate"] = tracestate
+        parent_context = extract(carrier)
+        context_token = attach(parent_context)
+        try:
+            with http_tracer.start_as_current_span(
+                "http.server.request",
+                record_exception=False,
+                set_status_on_exception=False,
+            ) as span:
+                span.set_attribute("http.request.method", request.method.upper())
+                try:
+                    response = await call_next(request)
+                    status_code = response.status_code
+                    route_object = request.scope.get("route")
+                    route_template = getattr(route_object, "path", "unmatched")
+                    span.update_name(f"{request.method.upper()} {route_template}")
+                    span.set_attribute("http.route", route_template)
+                    span.set_attribute("http.response.status_code", status_code)
+                    if status_code >= 500:
+                        span.set_status(Status(StatusCode.ERROR, "server_error"))
+                    return response
+                except Exception:
+                    span.set_status(Status(StatusCode.ERROR, "internal_server_error"))
+                    span.set_attribute("http.response.status_code", 500)
+                    raise
+        finally:
+            detach(context_token)
+            gateway_metrics.http_requests_in_progress.dec()
+            if route_template != "/metrics":
+                gateway_metrics.observe_http_request(
+                    method=request.method,
+                    route=route_template,
+                    status_code=status_code,
+                    duration_seconds=time.perf_counter() - started_at,
+                )
+
+    @application.get("/metrics", include_in_schema=False)
+    async def prometheus_metrics(request: Request) -> Response:
+        """Expose metrics only to a configured scrape/admin bearer token."""
+        configured_metrics_token = (
+            app_settings.metrics_bearer_token.get_secret_value().strip()
+            if app_settings.metrics_bearer_token
+            else ""
+        )
+        expected = configured_metrics_token or (
+            app_settings.admin_api_token.get_secret_value()
+            if app_settings.admin_api_token
+            else ""
+        )
+        if not expected:
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Metrics are disabled until METRICS_BEARER_TOKEN or ADMIN_API_TOKEN is set.",
+            )
+        authorization = request.headers.get("authorization", "")
+        scheme, _, supplied = authorization.partition(" ")
+        if scheme.lower() != "bearer" or not supplied or not hmac.compare_digest(
+            supplied, expected
+        ):
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="A valid metrics bearer token is required.",
+                headers={"WWW-Authenticate": "Bearer"},
+            )
+        payload = generate_latest(gateway_metrics.registry)
+        return Response(
+            content=payload,
+            headers={"Content-Type": CONTENT_TYPE_LATEST},
+        )
+
     return application
 
 
