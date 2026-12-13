@@ -6,6 +6,9 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
+from decimal import Decimal
+
+from app.billing.models import ModelPricing
 from app.config import Settings
 from app.main import create_app
 from app.tenancy.models import Base
@@ -37,11 +40,23 @@ def fake_limiter() -> FakeRateLimiter:
 def client(settings: Settings, fake_provider: FakeProvider, fake_limiter: FakeRateLimiter):
     engine = create_async_engine(settings.database_url)
 
-    async def create_schema() -> None:
+    async def create_schema_and_seed_pricing() -> None:
         async with engine.begin() as connection:
             await connection.run_sync(Base.metadata.create_all)
+        session_factory = async_sessionmaker(engine, expire_on_commit=False)
+        async with session_factory() as session:
+            session.add(
+                ModelPricing(
+                    provider="openai",
+                    model="test-model",
+                    input_price_per_million_usd=Decimal("1.00000000"),
+                    output_price_per_million_usd=Decimal("2.00000000"),
+                    is_active=True,
+                )
+            )
+            await session.commit()
 
-    asyncio.run(create_schema())
+    asyncio.run(create_schema_and_seed_pricing())
     asyncio.run(engine.dispose())
     session_factory = async_sessionmaker(engine, expire_on_commit=False)
 

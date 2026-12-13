@@ -12,7 +12,7 @@ from app.schemas import (
 
 
 class FakeProvider:
-    name = "fake"
+    name = "openai"
 
     def __init__(self, error: ProviderError | None = None) -> None:
         self.error = error

@@ -10,8 +10,11 @@ from redis.asyncio import Redis
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.api.v1.admin import router as admin_router
+from app.api.v1.billing_admin import router as billing_admin_router
 from app.api.v1.health import router as health_router
 from app.api.v1.router import router as v1_router
+from app.billing.errors import BillingError
+from app.billing.service import UsageBillingService
 from app.config import Settings
 from app.database import create_database
 from app.providers.anthropic import AnthropicProvider
@@ -109,14 +112,17 @@ def create_app(
 
     application = FastAPI(
         title=app_settings.app_name,
-        version="0.3.0",
-        description="A multi-provider LLM gateway with team authentication and rate limits.",
+        version="0.4.0",
+        description="A multi-provider LLM gateway with team quotas and usage budgets.",
         lifespan=lifespan,
     )
     application.state.settings = app_settings
     application.state.chat_service = service
     application.state.session_factory = actual_session_factory
     application.state.rate_limiter = actual_rate_limiter
+    application.state.billing_service = UsageBillingService(
+        reservation_ttl_seconds=app_settings.budget_reservation_ttl_seconds
+    )
 
     @application.exception_handler(ProviderError)
     async def handle_provider_error(
@@ -137,7 +143,25 @@ def create_app(
 
     application.include_router(health_router)
     application.include_router(v1_router)
+    @application.exception_handler(BillingError)
+    async def handle_billing_error(
+        _request: Request,
+        exc: BillingError,
+    ) -> JSONResponse:
+        logging.getLogger(__name__).warning("Billing operation failed: %s", exc.error_code)
+        return JSONResponse(
+            status_code=exc.status_code,
+            content={
+                "error": {
+                    "message": exc.public_message,
+                    "type": "billing_error",
+                    "code": exc.error_code,
+                }
+            },
+        )
+
     application.include_router(admin_router)
+    application.include_router(billing_admin_router)
     return application
 
 

@@ -1,24 +1,25 @@
 # LLM Gateway
 
-A multi-provider LLM gateway built with FastAPI. It gives client applications one normalized
-chat-completions API for OpenAI, Anthropic Claude, and Ollama, with team-level API-key
-authentication and distributed request/token quotas.
+A multi-provider LLM gateway built with FastAPI. It provides one normalized chat-completions
+API for OpenAI, Anthropic Claude, and Ollama, with team API-key authentication, distributed
+request/token quotas, persistent usage accounting, and daily/monthly spending budgets.
 
-> **Status:** Phase 3. Multi-provider integration, persisted team/API-key management, and
-> Redis-backed per-team quotas are implemented. Cost budgets, provider fallback, circuit
-> breakers, and observability are planned for later phases.
+> **Status:** Phase 4. Provider adapters, team authentication, Redis quotas, configurable model
+> pricing, transactional budget reservations, and persistent usage reconciliation are included.
+> Provider fallback, circuit breakers, and observability are planned for later phases.
 
 ## Features
 
 - Shared provider interface for OpenAI, Anthropic, and Ollama.
 - Normalized FastAPI chat-completions endpoint.
-- Persisted teams and API-key records using SQLAlchemy and PostgreSQL.
-- High-entropy API keys; only SHA-256 digests are stored in the database.
-- One-time display of newly created plaintext API keys.
-- Admin-token-protected team, key-creation, and key-revocation endpoints.
-- Authenticated model discovery.
+- Persisted teams and API-key records; only SHA-256 API-key digests are stored.
+- Admin-token-protected team, key, pricing, budget, and usage-report endpoints.
 - Atomic Redis Lua token buckets for per-team request/minute and token/minute limits.
-- Token reservation before inference and unused-token refunds afterward.
+- Configurable USD pricing per million input/output tokens for each provider/model.
+- Pre-inference daily and monthly budget reservations.
+- Provider-reported token usage reconciliation and reservation refunds.
+- Durable request-level usage history with model/provider, tokens, pricing snapshot, cost, status,
+  and latency.
 - Alembic migrations, Docker Compose, automated tests, Ruff, and GitHub Actions.
 
 ## Architecture
@@ -30,11 +31,13 @@ Client
   v
 FastAPI Gateway
   |
-  +---- API Key Authentication ---- PostgreSQL
+  +---- API Key Authentication -------- PostgreSQL
   |
-  +---- Team Quota Policy --------- PostgreSQL
+  +---- Per-Team Rate Limits ----------- Redis Lua
   |
-  +---- Atomic Token Buckets ------ Redis
+  +---- Budget Reservation ------------ PostgreSQL
+  |
+  +---- Usage and Cost Reconciliation - PostgreSQL
   |
   v
 Provider Registry
@@ -47,23 +50,23 @@ Provider Registry
 
 - Python 3.11 or newer.
 - PostgreSQL 14+ and Redis 6+ for multi-tenant deployment.
-- An API credential for the hosted LLM provider(s) being used.
+- API credentials for the hosted providers being used.
 - Ollama and the selected model when using local inference.
 - Docker Compose (recommended for local infrastructure).
 
 ## Run with Docker Compose
 
 1. Copy .env.example to .env.
-2. Set a long random ADMIN_API_TOKEN; also add the provider key(s) you use.
+2. Set a long random ADMIN_API_TOKEN; add provider credentials for the models you will use.
 3. Start the stack:
 
    ~~~bash
    docker compose up --build
    ~~~
 
-Docker Compose starts PostgreSQL, Redis, and the gateway. The gateway container runs
-Alembic migrations before starting Uvicorn. The gateway is available at
-http://localhost:8000; API documentation is at http://localhost:8000/docs.
+Docker Compose starts PostgreSQL, Redis, and the gateway. The gateway container runs Alembic
+migrations before starting Uvicorn. The API is available at http://localhost:8000 and its
+interactive documentation at http://localhost:8000/docs.
 
 ## Run locally without Docker
 
@@ -76,16 +79,16 @@ alembic upgrade head
 uvicorn app.main:app --reload
 ~~~
 
-Set DATABASE_URL, REDIS_URL, ADMIN_API_TOKEN, and provider settings in .env. For an isolated
-development setup, DATABASE_URL may use SQLite with the async driver:
-sqlite+aiosqlite:///./llm_gateway.db. PostgreSQL and Redis are recommended for deployment.
+Set DATABASE_URL, REDIS_URL, ADMIN_API_TOKEN, and provider settings in .env. For isolated
+development, DATABASE_URL may use sqlite+aiosqlite:///./llm_gateway.db. PostgreSQL is
+recommended for deployment and concurrent team-budget reservations.
 
 ## Provision a team and API key
 
 Administrative endpoints require the X-Admin-Token header. The token is read from
 ADMIN_API_TOKEN; the administrative API returns HTTP 503 when no admin token is configured.
 
-### Create a team
+### Create a team with optional budgets
 
 ~~~bash
 curl -X POST http://localhost:8000/admin/v1/teams \
@@ -94,10 +97,13 @@ curl -X POST http://localhost:8000/admin/v1/teams \
   -d '{
     "name": "analytics",
     "requests_per_minute": 30,
-    "tokens_per_minute": 30000
+    "tokens_per_minute": 30000,
+    "daily_budget_usd": "5.00",
+    "monthly_budget_usd": "100.00"
   }'
 ~~~
 
+Budget values are denominated in USD. Omit a budget or set it to null for an unlimited period.
 Save the returned team ID for API-key creation.
 
 ### Create a team API key
@@ -110,7 +116,7 @@ curl -X POST http://localhost:8000/admin/v1/teams/TEAM_ID/api-keys \
 ~~~
 
 The plaintext key is returned once. Store it in a secret manager. The database stores only its
-SHA-256 digest and a short display prefix; the original secret cannot be retrieved later.
+SHA-256 digest and a short display prefix.
 
 ### Revoke a key
 
@@ -121,9 +127,79 @@ curl -X DELETE http://localhost:8000/admin/v1/api-keys/API_KEY_ID \
 
 A revoked key immediately fails subsequent authentication checks.
 
+## Configure model pricing
+
+The gateway requires an active price record for the exact provider/model combination before
+allowing inference. This is intentional: an unknown model is never silently treated as free.
+
+Prices are configured in USD per one million input tokens and USD per one million output
+tokens. Set the values from the provider's current pricing documentation for the model and
+pricing tier you actually use; provider prices can change.
+
+### Add or update a model price
+
+~~~bash
+curl -X PUT http://localhost:8000/admin/v1/model-pricing \
+  -H "Content-Type: application/json" \
+  -H "X-Admin-Token: $ADMIN_API_TOKEN" \
+  -d '{
+    "provider": "openai",
+    "model": "gpt-4o-mini",
+    "input_price_per_million_usd": "SET_CURRENT_INPUT_RATE",
+    "output_price_per_million_usd": "SET_CURRENT_OUTPUT_RATE",
+    "is_active": true
+  }'
+~~~
+
+Replace the two SET_CURRENT placeholders with decimal numbers before sending the request.
+The endpoint is an upsert keyed by provider and model.
+
+### Configure local Ollama pricing
+
+Local inference has no per-token hosted API charge by default, but you can optionally account for
+internal compute costs. For zero provider API cost:
+
+~~~bash
+curl -X PUT http://localhost:8000/admin/v1/model-pricing \
+  -H "Content-Type: application/json" \
+  -H "X-Admin-Token: $ADMIN_API_TOKEN" \
+  -d '{
+    "provider": "ollama",
+    "model": "llama3.2",
+    "input_price_per_million_usd": "0",
+    "output_price_per_million_usd": "0",
+    "is_active": true
+  }'
+~~~
+
+List configured prices:
+
+~~~bash
+curl http://localhost:8000/admin/v1/model-pricing \
+  -H "X-Admin-Token: $ADMIN_API_TOKEN"
+~~~
+
+Each usage record stores a snapshot of the input/output rates used for that request. Updating a
+price affects future requests and does not rewrite historical costs.
+
+## Configure or change team budgets
+
+~~~bash
+curl -X PATCH http://localhost:8000/admin/v1/teams/TEAM_ID/budgets \
+  -H "Content-Type: application/json" \
+  -H "X-Admin-Token: $ADMIN_API_TOKEN" \
+  -d '{
+    "daily_budget_usd": "10.00",
+    "monthly_budget_usd": "200.00"
+  }'
+~~~
+
+Send null for a field to remove that period's spending limit. Omit a field to leave its current
+value unchanged.
+
 ## Gateway API
 
-All /v1 endpoints require an API key in the Authorization header. Health endpoints remain
+All /v1 endpoints require a team key in the Authorization header. Health endpoints remain
 unauthenticated.
 
 ### Liveness and readiness
@@ -158,51 +234,71 @@ curl -X POST http://localhost:8000/v1/chat/completions \
   }'
 ~~~
 
-The provider field is optional. When omitted, DEFAULT_PROVIDER is selected. Supported providers
-are openai, anthropic, and ollama.
+The provider field is optional. When omitted, DEFAULT_PROVIDER is selected. Supported
+providers are openai, anthropic, and ollama.
 
-## Rate-limit behaviour
+## Usage and cost reports
 
-Each team has two independent per-minute policies:
+Retrieve a team's usage summary and up to 100 most recent records in the requested inclusive
+date range. The default range is the most recent 30 UTC calendar days.
 
-- **Requests/minute:** one request token is consumed when a request is admitted.
-- **Tokens/minute:** an estimated allowance is reserved before the provider is called.
+~~~bash
+curl "http://localhost:8000/admin/v1/teams/TEAM_ID/usage?start_date=2026-12-01&end_date=2026-12-31" \
+  -H "X-Admin-Token: $ADMIN_API_TOKEN"
+~~~
 
-The reservation uses UTF-8 prompt byte length plus message overhead and the request's max_tokens
-ceiling. When max_tokens is omitted, DEFAULT_COMPLETION_MAX_TOKENS is applied as the gateway
-completion ceiling. On success, unused reserved tokens are refunded using the provider's actual
-usage. On upstream failure, the token reservation is refunded but the request attempt remains
-counted.
+The report includes request counts, success/failure counts, input/output/total tokens,
+reconciled actual cost, pending budget reservations, and per-request model/provider, cost,
+status, and latency.
 
-Both buckets refill continuously over a 60-second window and are evaluated atomically in one
-Redis Lua script. A rejected request receives HTTP 429, a structured error, and a Retry-After
-header. Team request and token policies are isolated by team ID.
+## Rate-limit and budget behaviour
 
-The token estimator is an admission-control estimate, not a provider tokenizer. A later cost
-phase will persist exact usage and enforce spend budgets.
+Each team has independent per-minute request and token buckets. Redis evaluates both buckets
+atomically. Rejected requests receive HTTP 429 and a Retry-After header.
+
+For a request admitted by the rate limiter, the gateway then:
+1. Resolves the selected provider and exact model.
+2. Estimates prompt tokens from UTF-8 input size and reserves the requested output-token ceiling.
+3. Looks up the configured model price and reserves estimated cost against both daily and
+   monthly team budgets in one database transaction.
+4. Calls the model provider only after the reservation commits.
+5. On success, calculates actual cost from the provider-reported input/output token usage,
+   releases unused budget reservation, and records cost, tokens, provider/model, and latency.
+6. On provider failure, releases the budget and token reservations, records a failed usage row,
+   and keeps the request attempt counted against requests/minute.
+
+Daily and monthly periods use UTC calendar boundaries. A team budget includes both settled spend
+and outstanding reservations, so overlapping requests cannot each independently spend the
+same remaining budget in PostgreSQL. The team row is locked during reservation to serialize
+budget decisions for the same team.
+
+The pre-call prompt-token estimate is admission control, not a provider tokenizer. The final
+cost is based on provider-reported usage and the price snapshot saved with the request. If actual
+provider usage costs more than the reservation, the actual amount is still recorded; subsequent
+requests are blocked once the budget is exhausted.
+
+A provider/model without an active price record returns HTTP 503 and is not called. Configure
+pricing before enabling that model for client traffic.
 
 ## Configuration
 
 | Variable | Default | Purpose |
 |---|---|---|
 | DEFAULT_PROVIDER | openai | Default LLM provider |
-| DEFAULT_COMPLETION_MAX_TOKENS | 1024 | Completion ceiling and default reservation |
+| DEFAULT_COMPLETION_MAX_TOKENS | 1024 | Completion ceiling and reservation |
 | PROVIDER_TIMEOUT_SECONDS | 30 | Provider request timeout |
-| OPENAI_API_KEY | unset | OpenAI credential |
-| OPENAI_MODEL | gpt-4o-mini | Default OpenAI model |
-| ANTHROPIC_API_KEY | unset | Anthropic credential |
-| ANTHROPIC_MODEL | configured in settings | Default Claude model |
-| OLLAMA_BASE_URL | http://localhost:11434 | Ollama server URL |
-| OLLAMA_MODEL | llama3.2 | Default Ollama model |
 | DATABASE_URL | SQLite development URL | Async SQLAlchemy database URL |
 | REDIS_URL | redis://localhost:6379/0 | Redis connection |
 | REDIS_KEY_PREFIX | llm-gateway | Redis key namespace |
 | ADMIN_API_TOKEN | unset | Secret protecting admin endpoints |
+| OPENAI_API_KEY | unset | OpenAI credential |
+| ANTHROPIC_API_KEY | unset | Anthropic credential |
+| OLLAMA_BASE_URL | http://localhost:11434 | Ollama server URL |
 | APP_ENV | development | Environment label |
 | LOG_LEVEL | INFO | Logging level |
 
-Never commit .env or expose ADMIN_API_TOKEN or a team API key in source control, logs, or
-client-side applications.
+Never commit .env or expose provider credentials, ADMIN_API_TOKEN, or team API keys in source
+control, logs, or client-side applications.
 
 ## Database migrations
 
@@ -211,8 +307,8 @@ alembic upgrade head
 alembic downgrade -1
 ~~~
 
-The initial migration creates the teams and api_keys tables. Team limits are stored in the
-database; short-lived token-bucket state is stored in Redis.
+Migration 0002 adds team budget fields, model pricing, budget windows, and request-level usage
+records. PostgreSQL is recommended for multi-instance concurrent budget enforcement.
 
 ## Tests and linting
 
@@ -221,8 +317,9 @@ python -m pytest
 python -m ruff check .
 ~~~
 
-The suite uses temporary SQLite databases, fake providers, and a fake rate limiter. It does not
-require PostgreSQL, Redis, or paid LLM API calls.
+CI runs a Redis service for Lua integration tests and validates the Alembic migration against
+SQLite. Tests use fake model providers and do not require live model API calls or incur inference
+charges.
 
 ## Roadmap
 
@@ -232,8 +329,8 @@ require PostgreSQL, Redis, or paid LLM API calls.
    selection, and response normalization.
 3. **Phase 3 — Multi-tenancy and rate limiting:** team records, hashed API keys, admin key
    lifecycle, authenticated endpoints, and Redis request/token buckets.
-4. **Phase 4 — Budget management:** persistent usage records, cost calculation, budget
-   reservation/reconciliation, and daily/monthly team spending policies.
+4. **Phase 4 — Budget management:** pricing registry, transactional reservations, persistent
+   usage records, cost reconciliation, and daily/monthly team budgets.
 5. **Phase 5 — Routing and resilience:** primary/fallback routes, bounded retries, circuit
    breakers, and provider health.
 6. **Phase 6 — Observability:** OpenTelemetry traces, Prometheus metrics, and Grafana dashboards.
@@ -243,7 +340,7 @@ require PostgreSQL, Redis, or paid LLM API calls.
 
 ## Security boundary
 
-Phase 3 introduces client API-key authentication and team quotas, but does not yet implement
-spend budgets or provider fallback. Protect the admin token, use TLS at the edge, restrict
-database/Redis network access, and keep provider credentials in a secret manager.
+Phase 4 adds persisted usage and budget controls, but this remains a portfolio system requiring
+deployment hardening before public production use. Protect the admin token, use TLS at the edge,
+restrict database/Redis network access, and keep provider credentials in a secret manager.
 See SECURITY.md.
