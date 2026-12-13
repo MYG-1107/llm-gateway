@@ -26,13 +26,14 @@ For production, also set:
 
 ~~~dotenv
 APP_ENV=production
-ALLOWED_HOSTS=["gateway.example.com"]
+ALLOWED_HOSTS=["gateway.example.com","gateway","127.0.0.1"]
+HEALTHCHECK_HOST=gateway
 HSTS_ENABLED=true
 GATEWAY_HOST_BIND=127.0.0.1
 GATEWAY_PORT=8000
 ~~~
 
-Use the exact public hostname served by the TLS reverse proxy. Do not use `*` in production.
+Include the public hostname served by the TLS reverse proxy and the internal `gateway`/loopback aliases used by the container health check and Prometheus scrape. Do not use `*` in production.
 Enable HSTS only after HTTPS is enforced at the edge for the hostname and its subdomains.
 Keep `.env` out of source control and restrict its file permissions:
 
