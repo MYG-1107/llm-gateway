@@ -62,6 +62,27 @@ def test_strict_portable_schema_rejects_nonportable_shapes(schema: dict) -> None
         JSONSchemaResponseFormat.model_validate(request_format)
 
 
+def test_local_json_schema_references_are_supported() -> None:
+    schema = {
+        "type": "object",
+        "$defs": {
+            "person": {
+                "type": "object",
+                "properties": {"name": {"type": "string"}},
+                "required": ["name"],
+                "additionalProperties": False,
+            }
+        },
+        "properties": {"person": {"$ref": "#/$defs/person"}},
+        "required": ["person"],
+        "additionalProperties": False,
+    }
+    parsed = JSONSchemaResponseFormat.model_validate(
+        {"type": "json_schema", "json_schema": {"schema": schema}}
+    )
+    assert parsed.json_schema.schema_definition == schema
+
+
 def test_portable_schema_cannot_disable_strict_mode() -> None:
     with pytest.raises(ValidationError):
         JSONSchemaResponseFormat.model_validate(
