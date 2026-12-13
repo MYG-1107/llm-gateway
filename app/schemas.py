@@ -83,7 +83,7 @@ class JSONSchemaDefinition(BaseModel):
     )
     description: str | None = Field(default=None, max_length=512)
     schema_definition: dict[str, Any] = Field(alias="schema")
-    strict: bool = True
+    strict: Literal[True] = True
 
     @model_validator(mode="after")
     def validate_schema(self) -> "JSONSchemaDefinition":
