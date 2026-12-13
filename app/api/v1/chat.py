@@ -194,7 +194,7 @@ async def create_chat_completion(
                 }
                 if chunk_usage is not None:
                     body["usage"] = chunk_usage
-                return f"data: {json.dumps(body, separators=(',', ':'), ensure_ascii=False)}\\n\\n"
+                return f"data: {json.dumps(body, separators=(',', ':'), ensure_ascii=False)}\n\n"
 
             async def settle_stream_failure(error_code: str) -> None:
                 nonlocal settled
@@ -272,7 +272,7 @@ async def create_chat_completion(
                     },
                     choices=[],
                 )
-                yield "data: [DONE]\\n\\n"
+                yield "data: [DONE]\n\n"
             except asyncio.CancelledError:
                 await settle_stream_failure("client_disconnected")
                 raise
@@ -295,9 +295,9 @@ async def create_chat_completion(
                         },
                         separators=(",", ":"),
                     )
-                    + "\\n\\n"
+                    + "\n\n"
                 )
-                yield "data: [DONE]\\n\\n"
+                yield "data: [DONE]\n\n"
 
         return StreamingResponse(
             stream_body(),
