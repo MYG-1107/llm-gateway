@@ -76,7 +76,7 @@ def test_anthropic_provider_streams_text_and_final_message_usage() -> None:
     events = asyncio.run(collect())
     assert messages.payload["system"] == "Be helpful."
     assert messages.payload["max_tokens"] == 64
-    assert messages.payload["output_config"]["format"] == {
+    assert messages.payload["extra_body"]["output_config"]["format"] == {
         "type": "json_schema",
         "schema": {
             **STRUCTURED_SCHEMA,
@@ -131,7 +131,7 @@ def test_anthropic_provider_normalizes_message_and_usage() -> None:
     assert messages.received_payload["system"] == "Be concise."
     assert messages.received_payload["messages"] == [{"role": "user", "content": "Hello"}]
     assert messages.received_payload["max_tokens"] == 777
-    assert messages.received_payload["output_config"]["format"] == {
+    assert messages.received_payload["extra_body"]["output_config"]["format"] == {
         "type": "json_schema",
         "schema": {
             **STRUCTURED_SCHEMA,
