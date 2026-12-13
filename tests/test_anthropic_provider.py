@@ -78,7 +78,10 @@ def test_anthropic_provider_streams_text_and_final_message_usage() -> None:
     assert messages.payload["max_tokens"] == 64
     assert messages.payload["output_config"]["format"] == {
         "type": "json_schema",
-        "schema": STRUCTURED_SCHEMA,
+        "schema": {
+            **STRUCTURED_SCHEMA,
+            "description": "A normalized person record.",
+        },
     }
     assert [event.content for event in events if event.content] == ["Hello ", "Claude"]
     assert events[-1].finish_reason == "end_turn"
