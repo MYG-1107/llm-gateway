@@ -150,3 +150,22 @@ def test_hsts_header_is_opt_in_after_tls_termination(client: TestClient) -> None
     with TestClient(application) as test_client:
         secured = test_client.get("/health/live")
     assert "max-age=31536000" in secured.headers["strict-transport-security"]
+
+
+def test_trusted_host_middleware_rejects_unlisted_host() -> None:
+    settings = Settings(
+        _env_file=None,
+        openai_api_key="test-key",
+        admin_api_token="admin-test-token",
+        allowed_hosts=["gateway.example.com"],
+    )
+    application = create_app(
+        settings=settings,
+        provider=FakeProvider(),
+        rate_limiter=FakeRateLimiter(),
+    )
+
+    with TestClient(application) as test_client:
+        response = test_client.get("/health/live")
+
+    assert response.status_code == 400
