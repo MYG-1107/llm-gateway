@@ -47,9 +47,9 @@ def test_dataset_loader_validates_jsonl_and_duplicate_ids(tmp_path) -> None:
     dataset = tmp_path / "samples.jsonl"
     dataset.write_text(
         json.dumps({"id": "one", "prompt": "A prompt", "expected_keywords": ["answer"]})
-        + "\\n"
+        + "\n"
         + json.dumps({"id": "one", "prompt": "Another prompt", "expected_phrases": ["answer"]})
-        + "\\n",
+        + "\n",
         encoding="utf-8",
     )
 
