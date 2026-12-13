@@ -35,6 +35,8 @@ class Settings(BaseSettings):
     )
     routing_strategy: Literal["priority", "lowest_cost", "lowest_latency"] = "priority"
     routing_latency_ewma_alpha: float = Field(default=0.2, gt=0, le=1)
+    routing_failure_ewma_alpha: float = Field(default=0.2, gt=0, le=1)
+    routing_observation_ttl_seconds: int = Field(default=3600, ge=60, le=86400)
     provider_timeout_seconds: float = Field(default=30.0, gt=0, le=300)
     provider_retry_attempts: int = Field(default=1, ge=0, le=5)
     provider_retry_base_seconds: float = Field(default=0.25, ge=0, le=30)
