@@ -133,7 +133,10 @@ def test_anthropic_provider_normalizes_message_and_usage() -> None:
     assert messages.received_payload["max_tokens"] == 777
     assert messages.received_payload["output_config"]["format"] == {
         "type": "json_schema",
-        "schema": STRUCTURED_SCHEMA,
+        "schema": {
+            **STRUCTURED_SCHEMA,
+            "description": "A normalized person record.",
+        },
     }
     assert response.id == "msg-mocked"
     assert response.choices[0].message.content == "Claude test response"
