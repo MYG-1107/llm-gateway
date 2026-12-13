@@ -24,6 +24,7 @@ from app.providers.ollama import OllamaProvider
 from app.providers.openai import OpenAIProvider
 from app.rate_limiting.base import RateLimiter
 from app.rate_limiting.redis_limiter import RedisTokenBucketLimiter
+from app.resilience.circuit_breaker import CircuitBreakerRegistry
 from app.services.chat import ChatCompletionService
 
 
@@ -63,28 +64,6 @@ def create_app(
         }
         default_provider = app_settings.default_provider
 
-    default_models = {
-        "openai": app_settings.openai_model,
-        "anthropic": app_settings.anthropic_model,
-        "ollama": app_settings.ollama_model,
-    }
-    for registered_name in provider_registry:
-        default_models.setdefault(registered_name, app_settings.openai_model)
-
-    service = ChatCompletionService(
-        provider=None,
-        default_model=default_models.get(default_provider, app_settings.openai_model),
-        providers=provider_registry,
-        default_provider=default_provider,
-        default_models=default_models,
-    )
-
-    database_engine = None
-    if session_factory is None:
-        database_engine, actual_session_factory = create_database(app_settings.database_url)
-    else:
-        actual_session_factory = session_factory
-
     redis_client = None
     if rate_limiter is None:
         redis_client = Redis.from_url(
@@ -99,6 +78,39 @@ def create_app(
     else:
         actual_rate_limiter = rate_limiter
 
+    default_models = {
+        "openai": app_settings.openai_model,
+        "anthropic": app_settings.anthropic_model,
+        "ollama": app_settings.ollama_model,
+    }
+    for registered_name in provider_registry:
+        default_models.setdefault(registered_name, app_settings.openai_model)
+
+    circuit_breaker = CircuitBreakerRegistry(
+        redis_client,
+        key_prefix=app_settings.redis_key_prefix,
+        failure_threshold=app_settings.circuit_breaker_failure_threshold,
+        recovery_timeout_seconds=app_settings.circuit_breaker_recovery_seconds,
+    )
+    service = ChatCompletionService(
+        provider=None,
+        default_model=default_models.get(default_provider, app_settings.openai_model),
+        providers=provider_registry,
+        default_provider=default_provider,
+        default_models=default_models,
+        fallback_providers=app_settings.fallback_providers,
+        max_retries=app_settings.provider_retry_attempts,
+        retry_base_seconds=app_settings.provider_retry_base_seconds,
+        retry_max_seconds=app_settings.provider_retry_max_seconds,
+        circuit_breaker=circuit_breaker,
+    )
+
+    database_engine = None
+    if session_factory is None:
+        database_engine, actual_session_factory = create_database(app_settings.database_url)
+    else:
+        actual_session_factory = session_factory
+
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
         configure_logging(app_settings.log_level)
@@ -112,14 +124,18 @@ def create_app(
 
     application = FastAPI(
         title=app_settings.app_name,
-        version="0.4.0",
-        description="A multi-provider LLM gateway with team quotas and usage budgets.",
+        version="0.5.0",
+        description=(
+            "A multi-provider LLM gateway with team quotas, budgets, provider routing, "
+            "and resilience controls."
+        ),
         lifespan=lifespan,
     )
     application.state.settings = app_settings
     application.state.chat_service = service
     application.state.session_factory = actual_session_factory
     application.state.rate_limiter = actual_rate_limiter
+    application.state.circuit_breaker = circuit_breaker
     application.state.billing_service = UsageBillingService(
         reservation_ttl_seconds=app_settings.budget_reservation_ttl_seconds
     )
@@ -141,8 +157,6 @@ def create_app(
             },
         )
 
-    application.include_router(health_router)
-    application.include_router(v1_router)
     @application.exception_handler(BillingError)
     async def handle_billing_error(
         _request: Request,
@@ -160,6 +174,8 @@ def create_app(
             },
         )
 
+    application.include_router(health_router)
+    application.include_router(v1_router)
     application.include_router(admin_router)
     application.include_router(billing_admin_router)
     return application
