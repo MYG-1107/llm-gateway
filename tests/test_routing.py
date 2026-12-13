@@ -154,3 +154,46 @@ def test_fallback_order_deduplicates_primary_provider() -> None:
         ("openai", "primary-model"),
         ("anthropic", "fallback-model"),
     ]
+
+
+def test_cancelled_half_open_probe_releases_its_lease() -> None:
+    class BlockingProvider(FakeProvider):
+        def __init__(self) -> None:
+            super().__init__()
+            self.calls = 0
+            self.started = asyncio.Event()
+            self.wait_forever = asyncio.Event()
+
+        async def complete(self, request):
+            self.calls += 1
+            if self.calls == 1:
+                raise ProviderUnavailableError()
+            self.started.set()
+            await self.wait_forever.wait()
+            return await super().complete(request)
+
+    async def run() -> None:
+        provider = BlockingProvider()
+        fallback = SequencedProvider("anthropic")
+        breaker = CircuitBreakerRegistry(
+            failure_threshold=1,
+            recovery_timeout_seconds=0,
+        )
+        service = make_service(provider, fallback, breaker=breaker)
+        service.fallback_providers = []
+
+        with pytest.raises(ProviderUnavailableError):
+            await service.complete_with_route(make_request())
+
+        task = asyncio.create_task(service.complete_with_route(make_request()))
+        await provider.started.wait()
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+        # The cancelled request must release the half-open lease for the next worker.
+        assert await breaker.allow_request("openai") is True
+        assert await breaker.allow_request("openai") is False
+        await breaker.record_success("openai")
+
+    asyncio.run(run())
