@@ -196,9 +196,11 @@ class ChatCompletionService:
                 observation = observations.get((route.provider, route.model), {})
                 latency = observation.get("latency_ewma_ms")
                 latency_missing = 0 if latency is not None else 1
+                circuit_rank, failure_rate = common_health(route)
                 return (
-                    *common_health(route),
+                    circuit_rank,
                     latency_missing,
+                    failure_rate,
                     float(latency) if latency is not None else float("inf"),
                     index,
                 )
