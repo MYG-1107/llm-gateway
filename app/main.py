@@ -114,6 +114,8 @@ def create_app(
         default_provider=default_provider,
         default_models=default_models,
         fallback_providers=app_settings.fallback_providers,
+        routing_strategy=app_settings.routing_strategy,
+        latency_ewma_alpha=app_settings.routing_latency_ewma_alpha,
         max_retries=app_settings.provider_retry_attempts,
         retry_base_seconds=app_settings.provider_retry_base_seconds,
         retry_max_seconds=app_settings.provider_retry_max_seconds,
@@ -147,7 +149,7 @@ def create_app(
     is_production = app_settings.app_env.strip().lower() == "production"
     application = FastAPI(
         title=app_settings.app_name,
-        version="0.7.0",
+        version="0.8.0",
         description=(
             "A multi-provider LLM gateway with budgets, routing, resilience, and observability."
         ),

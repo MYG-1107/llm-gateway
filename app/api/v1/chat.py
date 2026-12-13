@@ -1,13 +1,16 @@
 """Authenticated, rate-limited, budget-controlled chat-completion endpoint."""
 
 import time
+from decimal import Decimal
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
+from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.v1.dependencies import get_chat_service, get_current_team, get_db_session
 from app.billing.errors import BillingError
-from app.billing.pricing import estimate_input_tokens
+from app.billing.models import ModelPricing
+from app.billing.pricing import calculate_cost, estimate_input_tokens
 from app.billing.service import UsageBillingService
 from app.providers.errors import ProviderConfigurationError
 from app.rate_limiting.base import RateLimitDecision, RateLimiter
@@ -50,6 +53,37 @@ def resolve_routes(
     return routes
 
 
+async def estimate_route_costs(
+    session: AsyncSession,
+    routes: list[ProviderRoute],
+    *,
+    estimated_input_tokens: int,
+    max_output_tokens: int,
+) -> dict[tuple[str, str], Decimal]:
+    """Estimate candidate costs from active prices for this request's token envelope."""
+    predicates = [
+        (ModelPricing.provider == route.provider) & (ModelPricing.model == route.model)
+        for route in routes
+    ]
+    if not predicates:
+        return {}
+    rows = await session.scalars(
+        select(ModelPricing).where(
+            ModelPricing.is_active.is_(True),
+            or_(*predicates),
+        )
+    )
+    return {
+        (row.provider, row.model): calculate_cost(
+            prompt_tokens=estimated_input_tokens,
+            completion_tokens=max_output_tokens,
+            input_price_per_million_usd=Decimal(row.input_price_per_million_usd),
+            output_price_per_million_usd=Decimal(row.output_price_per_million_usd),
+        )
+        for row in rows
+    }
+
+
 @router.post("/chat/completions", response_model=ChatCompletionResponse)
 async def create_chat_completion(
     payload: ChatCompletionRequest,
@@ -65,7 +99,6 @@ async def create_chat_completion(
     metrics = request.app.state.gateway_metrics
 
     routes = resolve_routes(payload, service)
-    primary_route = routes[0]
     effective_payload = payload.model_copy(
         update={
             "max_tokens": payload.max_tokens or settings.default_completion_max_tokens,
@@ -88,6 +121,16 @@ async def create_chat_completion(
 
     estimated_input_tokens = estimate_input_tokens(effective_payload.messages)
     try:
+        route_costs = None
+        if settings.routing_strategy == "lowest_cost":
+            route_costs = await estimate_route_costs(
+                session,
+                routes,
+                estimated_input_tokens=estimated_input_tokens,
+                max_output_tokens=effective_payload.max_tokens or 0,
+            )
+        routes = service.order_routes(routes, route_costs=route_costs)
+        primary_route = routes[0]
         reservation = await billing.reserve(
             session,
             team_id=team.id,
@@ -116,7 +159,7 @@ async def create_chat_completion(
 
     started_at = time.perf_counter()
     try:
-        outcome = await service.complete_with_route(effective_payload)
+        outcome = await service.complete_with_route(effective_payload, routes=routes)
     except Exception as exc:
         latency_ms = int((time.perf_counter() - started_at) * 1000)
         error_code = getattr(exc, "error_code", type(exc).__name__)
