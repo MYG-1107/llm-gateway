@@ -102,7 +102,7 @@ def create_app(
     )
     gateway_metrics = GatewayMetrics()
     for provider_name in provider_registry:
-        gateway_metrics.set_circuit_state(provider_name, "closed")
+        gateway_metrics.set_circuit_state(provider_name, "unknown")
     tracer_provider = create_tracer_provider(app_settings)
 
     service = ChatCompletionService(
@@ -130,6 +130,9 @@ def create_app(
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
         configure_logging(app_settings.log_level)
         try:
+            # Read the shared Redis circuit state so metrics reflect persisted state
+            # immediately after a worker starts.
+            await service.provider_health()
             yield
         finally:
             await service.aclose()
