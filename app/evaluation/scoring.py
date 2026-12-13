@@ -16,7 +16,10 @@ def score_response(response_text: str, sample: EvaluationSample) -> dict[str, fl
     metrics: dict[str, float] = {}
 
     if sample.expected_keywords:
-        found = sum(1 for word in sample.expected_keywords if word.casefold() in _tokens(response_text))
+        output_tokens = _tokens(response_text)
+        found = sum(
+            1 for word in sample.expected_keywords if word.casefold() in output_tokens
+        )
         metrics["keyword_coverage"] = found / len(sample.expected_keywords)
 
     if sample.expected_phrases:
