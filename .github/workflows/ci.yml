@@ -11,7 +11,7 @@ permissions:
 
 jobs:
   quality:
-    name: Lint and test
+    name: Lint, audit, test, and build
     runs-on: ubuntu-latest
     services:
       redis:
@@ -27,12 +27,16 @@ jobs:
       REDIS_TEST_URL: redis://localhost:6379/1
     steps:
       - name: Check out repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v6
         with:
           python-version: "3.11"
+          cache: pip
+          cache-dependency-path: |
+            pyproject.toml
+            requirements.txt
 
       - name: Install project and development dependencies
         run: |
@@ -42,6 +46,12 @@ jobs:
       - name: Run Ruff
         run: python -m ruff check .
 
+      - name: Audit Python dependencies
+        run: pip-audit
+
+      - name: Compile application, tests, and load-test scripts
+        run: python -m compileall -q app tests load-tests
+
       - name: Validate database migrations
         env:
           DATABASE_URL: sqlite+aiosqlite:///./migration-ci.db
@@ -49,3 +59,17 @@ jobs:
 
       - name: Run tests
         run: python -m pytest --cov=app --cov-report=term-missing
+
+      - name: Build production container
+        run: docker build --tag llm-gateway:ci .
+
+      - name: Validate Docker Compose configuration
+        env:
+          POSTGRES_PASSWORD: ci-postgres-password-not-for-deployment
+          ADMIN_API_TOKEN: ci-admin-token-0123456789-0123456789
+          GRAFANA_ADMIN_PASSWORD: ci-grafana-password-not-for-deployment
+          METRICS_BEARER_TOKEN: ci-metrics-token-0123456789-0123456789
+        run: |
+          cp .env.example .env
+          docker compose config --quiet
+          rm .env
