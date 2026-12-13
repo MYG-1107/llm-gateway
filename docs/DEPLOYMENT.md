@@ -68,6 +68,10 @@ before rolling out application replicas.
 The gateway, Prometheus, Grafana, PostgreSQL, and Redis ports are bound to loopback by default.
 Put the gateway behind a TLS reverse proxy and keep database, Redis, Prometheus, and Grafana
 private. Do not expose Grafana or Prometheus directly to the public internet.
+For streaming chat completions, configure the reverse proxy to disable response buffering
+for the gateway route and allow long-lived HTTP responses. Verify that idle/read timeouts exceed
+the expected provider generation time. Do not enable proxy retries for an already-started SSE
+response; the application owns provider failover before the first emitted stream event.
 
 ## 3. Verify the deployment
 
