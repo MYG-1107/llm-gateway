@@ -33,6 +33,8 @@ class Settings(BaseSettings):
     fallback_providers: list[Literal["openai", "anthropic", "ollama"]] = Field(
         default_factory=list
     )
+    routing_strategy: Literal["priority", "lowest_cost", "lowest_latency"] = "priority"
+    routing_latency_ewma_alpha: float = Field(default=0.2, gt=0, le=1)
     provider_timeout_seconds: float = Field(default=30.0, gt=0, le=300)
     provider_retry_attempts: int = Field(default=1, ge=0, le=5)
     provider_retry_base_seconds: float = Field(default=0.25, ge=0, le=30)
