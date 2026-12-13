@@ -106,7 +106,8 @@ def create_app(
     routing_telemetry = RoutingTelemetry(
         redis_client,
         key_prefix=app_settings.redis_key_prefix,
-        ewma_alpha=app_settings.routing_failure_ewma_alpha,
+        latency_ewma_alpha=app_settings.routing_latency_ewma_alpha,
+        failure_ewma_alpha=app_settings.routing_failure_ewma_alpha,
         observation_ttl_seconds=app_settings.routing_observation_ttl_seconds,
     )
     gateway_metrics = GatewayMetrics()
