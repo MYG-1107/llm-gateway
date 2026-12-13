@@ -187,12 +187,23 @@ class ChatCompletionService:
                 try:
                     with self.tracer.start_as_current_span(
                         "llm.provider.attempt"
-                    ) as span:
+                    , record_exception=False, set_status_on_exception=False) as span:
                         span.set_attribute("llm.provider", route.provider)
                         span.set_attribute("llm.model", route.model)
                         span.set_attribute("llm.provider.attempt", attempts)
-                        response = await provider.complete(normalized_request)
-                        span.set_status(Status(StatusCode.OK))
+                        try:
+                            response = await provider.complete(normalized_request)
+                        except ProviderError as exc:
+                            span.set_status(Status(StatusCode.ERROR, exc.error_code))
+                            span.add_event("provider.failure", {"error.code": exc.error_code})
+                            raise
+                        except Exception:
+                            span.set_status(
+                                Status(StatusCode.ERROR, "provider_unexpected_error")
+                            )
+                            raise
+                        else:
+                            span.set_status(Status(StatusCode.OK))
                 except (ProviderRateLimitError, ProviderUnavailableError) as exc:
                     duration = time.perf_counter() - started_at
                     if self.metrics is not None:
