@@ -1,8 +1,23 @@
 """Provider contract used by the gateway service."""
 
+from collections.abc import AsyncIterator
+from dataclasses import dataclass
 from typing import Protocol
 
-from app.schemas import ChatCompletionRequest, ChatCompletionResponse
+from app.schemas import ChatCompletionRequest, ChatCompletionResponse, TokenUsage
+
+
+@dataclass(frozen=True, slots=True)
+class ProviderStreamChunk:
+    """One normalized provider streaming event."""
+
+    content: str | None = None
+    finish_reason: str | None = None
+    usage: TokenUsage | None = None
+    response_id: str | None = None
+    created: int | None = None
+    model: str | None = None
+    provider: str | None = None
 
 
 class ChatCompletionProvider(Protocol):
