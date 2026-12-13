@@ -2,20 +2,14 @@
 
 from fastapi import APIRouter, Request
 
-from app.schemas import ModelCard, ModelList
+from app.schemas import ModelList
+from app.services.chat import ChatCompletionService
 
 router = APIRouter(prefix="/v1", tags=["models"])
 
 
 @router.get("/models", response_model=ModelList)
 async def list_models(request: Request) -> ModelList:
-    """Expose the gateway's configured default model."""
-    settings = request.app.state.settings
-    return ModelList(
-        data=[
-            ModelCard(
-                id=settings.openai_model,
-                owned_by="openai",
-            )
-        ]
-    )
+    """List the default model for every configured provider."""
+    service: ChatCompletionService = request.app.state.chat_service
+    return ModelList(data=service.list_models())
