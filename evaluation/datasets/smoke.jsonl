@@ -1,0 +1,3 @@
+{"id":"security-basics","prompt":"In one sentence, describe the purpose of multi-factor authentication.","expected_keywords":["authentication","factor"],"expected_phrases":["additional verification"]}
+{"id":"gateway-role","prompt":"What does an API gateway do for services?","expected_keywords":["requests","services"],"expected_phrases":["single entry point"]}
+{"id":"latency-definition","prompt":"Define request latency in a software service.","expected_keywords":["time","response"],"expected_phrases":["request is sent"]}
