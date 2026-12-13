@@ -14,6 +14,8 @@ from app.rate_limiting.base import RateLimitDecision, RateLimiter
 from app.schemas import ChatCompletionRequest, ChatCompletionResponse
 from app.services.chat import ChatCompletionService, ProviderRoute
 from app.tenancy.context import TeamContext
+
+
 router = APIRouter(prefix="/v1", tags=["chat"])
 
 
