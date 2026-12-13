@@ -92,4 +92,4 @@ def test_priority_strategy_does_not_reorder_routes() -> None:
         ProviderRoute(provider="openai", model="primary-model"),
         ProviderRoute(provider="anthropic", model="fallback-model"),
     ]
-    assert service.order_routes(routes) == routes
+    assert asyncio.run(service.order_routes(routes)) == routes
