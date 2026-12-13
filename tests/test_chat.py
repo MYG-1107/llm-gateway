@@ -82,6 +82,7 @@ def test_streaming_chat_returns_openai_compatible_sse_and_settles_usage(
             "messages": [{"role": "user", "content": "Stream this"}],
             "max_tokens": 32,
             "stream": True,
+            "response_format": STRUCTURED_RESPONSE_FORMAT,
         },
     )
 
@@ -90,6 +91,11 @@ def test_streaming_chat_returns_openai_compatible_sse_and_settles_usage(
     assert response.headers["cache-control"] == "no-cache"
     assert fake_provider.last_request is not None
     assert fake_provider.last_request.stream is True
+    assert fake_provider.last_request.response_format is not None
+    assert (
+        fake_provider.last_request.response_format.json_schema.schema_definition
+        == STRUCTURED_SCHEMA
+    )
 
     data = [
         line.removeprefix("data: ")
@@ -198,6 +204,28 @@ def test_chat_requires_a_valid_team_api_key(client: TestClient) -> None:
 
     assert response.status_code == 401
     assert response.headers["www-authenticate"] == "Bearer"
+
+
+def test_chat_rejects_nonportable_strict_schema(client: TestClient) -> None:
+    response = client.post(
+        "/v1/chat/completions",
+        json={
+            "messages": [{"role": "user", "content": "Extract a record."}],
+            "response_format": {
+                "type": "json_schema",
+                "json_schema": {
+                    "name": "invalid_record",
+                    "schema": {
+                        "type": "object",
+                        "properties": {"name": {"type": "string"}},
+                        "required": ["name"],
+                    },
+                },
+            },
+        },
+    )
+
+    assert response.status_code == 422
 
 
 def test_invalid_chat_payload_is_rejected(client: TestClient) -> None:
