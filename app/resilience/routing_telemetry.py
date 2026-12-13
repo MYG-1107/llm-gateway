@@ -108,6 +108,21 @@ class RoutingTelemetry:
         now: float,
     ) -> None:
         identity = self._identity(provider, model)
+        if identity not in self._memory and len(self._memory) >= 2048:
+            expired = [
+                key
+                for key, value in self._memory.items()
+                if now - float(value.get("updated_at", 0)) > self._ttl
+            ]
+            for key in expired:
+                self._memory.pop(key, None)
+            if len(self._memory) >= 2048:
+                oldest = min(
+                    self._memory,
+                    key=lambda key: float(self._memory[key].get("updated_at", 0)),
+                )
+                self._memory.pop(oldest, None)
+
         entry = self._memory.setdefault(
             identity,
             {
