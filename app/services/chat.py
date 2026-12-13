@@ -4,6 +4,7 @@ import asyncio
 import random
 import time
 from dataclasses import dataclass
+from decimal import Decimal
 
 from opentelemetry.trace import Status, StatusCode, Tracer, get_tracer
 
@@ -148,7 +149,7 @@ class ChatCompletionService:
         self,
         routes: list[ProviderRoute],
         *,
-        route_costs: dict[tuple[str, str], object] | None = None,
+        route_costs: dict[tuple[str, str], Decimal] | None = None,
     ) -> list[ProviderRoute]:
         """Apply the configured policy while preserving priority for unresolved ties.
 
@@ -273,7 +274,6 @@ class ChatCompletionService:
                             span.set_status(Status(StatusCode.OK))
                 except (ProviderRateLimitError, ProviderUnavailableError) as exc:
                     duration = time.perf_counter() - started_at
-                    self.record_attempt_latency(route, duration)
                     if self.metrics is not None:
                         self.metrics.provider_attempt_finished(
                             provider=route.provider,
@@ -304,7 +304,6 @@ class ChatCompletionService:
                     raise
                 except ProviderError as exc:
                     duration = time.perf_counter() - started_at
-                    self.record_attempt_latency(route, duration)
                     if self.metrics is not None:
                         self.metrics.provider_attempt_finished(
                             provider=route.provider,
@@ -316,7 +315,6 @@ class ChatCompletionService:
                     raise
                 except Exception:
                     duration = time.perf_counter() - started_at
-                    self.record_attempt_latency(route, duration)
                     if self.metrics is not None:
                         self.metrics.provider_attempt_finished(
                             provider=route.provider,
