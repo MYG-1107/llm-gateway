@@ -11,8 +11,8 @@ request/token quotas, persistent usage accounting, and daily/monthly spending bu
 ## Features
 
 - Shared provider interface for OpenAI, Anthropic, and Ollama.
-- Normalized FastAPI chat-completions endpoint with OpenAI-compatible Server-Sent Events (SSE) streaming.
-- Provider-neutral JSON Schema response formatting for OpenAI, Anthropic, and Ollama, including streaming requests.
+- Normalized chat-completions endpoint with OpenAI-compatible Server-Sent Events (SSE) streaming.
+- Provider-neutral JSON Schema output formatting for OpenAI, Anthropic, and Ollama, including streaming.
 - Persisted teams and API-key records; only SHA-256 API-key digests are stored.
 - Admin-token-protected team, key, pricing, budget, and usage-report endpoints.
 - Atomic Redis Lua token buckets for per-team request/minute and token/minute limits.
@@ -23,17 +23,22 @@ request/token quotas, persistent usage accounting, and daily/monthly spending bu
   and latency.
 - Ordered provider fallback, bounded exponential retries, and per-provider circuit breakers.
 - Configurable priority, lowest-estimated-cost, and lowest-observed-latency route ordering.
-- Redis-shared provider/model latency and transient-failure EWMAs, with TTL expiry and bounded local fallback.
-- Dataset-based evaluation with lexical quality signals, provider latency, token usage, and cost reports.
-- Evaluation CLI requires explicit live-call opt-in, active model prices, and a preflight spend ceiling.
+- Redis-shared provider/model latency and transient-failure EWMAs, with TTL expiry and bounded
+  local fallback.
+- Dataset-based evaluation with lexical quality signals, provider latency, token usage, and cost
+  reports.
+- Evaluation CLI requires explicit live-call opt-in, active model prices, and a preflight spend
+  ceiling.
 - Redis-coordinated circuit state with a single half-open recovery probe across gateway workers.
 - Admin-only provider health diagnostics and fallback-aware budget reservations.
 - OpenTelemetry request/provider spans with optional OTLP/HTTP export.
 - Authenticated Prometheus metrics for HTTP latency, provider attempts, retries, fallbacks,
   token usage, actual cost, rate/budget rejections, and circuit state.
 - Docker Compose Prometheus and Grafana services with a provisioned gateway dashboard.
-- Production host validation, strong-secret checks, request-body limits, security headers, and disabled API docs in production.
-- Non-root container, health check, one-shot migration service, private-by-default port bindings, and required deployment secrets.
+- Production host validation, strong-secret checks, request-body limits, security headers, and
+  disabled API docs in production.
+- Non-root container, health check, one-shot migration service, private-by-default port bindings,
+  and required deployment secrets.
 - Dependency auditing, Docker/Compose CI validation, tagged GHCR release workflow, and Dependabot updates.
 - Opt-in Locust load scenarios that disable chat traffic unless explicitly enabled.
 - Alembic migrations, automated tests, Ruff, and GitHub Actions.
@@ -641,13 +646,19 @@ charges.
    usage records, cost reconciliation, and daily/monthly team budgets.
 5. **Phase 5 — Routing and resilience:** primary/fallback routes, bounded retries, Redis-backed
    circuit breakers, actual-provider billing, and provider health. Implemented.
-6. **Phase 6 — Observability:** OpenTelemetry traces, Prometheus metrics, and Grafana dashboards. Implemented.
+6. **Phase 6 — Observability:** OpenTelemetry traces, Prometheus metrics, and Grafana dashboards.
+   Implemented.
 7. **Phase 7 — Verification and deployment:** resilience tests, load tests, hardening, CI/CD,
    and deployment documentation. Implemented.
-8. **Phase 8 — Evaluation and optimization:** JSONL evaluation, heuristic quality metrics, cost-aware routing, and latency-aware routing. Implemented.
-9. **Phase 9 — Distributed routing intelligence:** shared latency/failure telemetry, circuit-aware route ordering, stale-observation expiry, and admin diagnostics. Implemented.
-10. **Phase 10 — Streaming chat completions:** provider streaming for OpenAI, Anthropic, and Ollama; OpenAI-compatible SSE; usage reconciliation and stream-safe failover. Implemented.
-11. **Phase 11 — Structured JSON outputs:** provider-neutral JSON Schema requests mapped to native OpenAI, Anthropic, and Ollama structured-output APIs, including streaming and cost-aware schema reservations. In review.
+8. **Phase 8 — Evaluation and optimization:** JSONL evaluation, heuristic quality metrics,
+   cost-aware routing, and latency-aware routing. Implemented.
+9. **Phase 9 — Distributed routing intelligence:** shared latency/failure telemetry, circuit-aware
+   route ordering, stale-observation expiry, and admin diagnostics. Implemented.
+10. **Phase 10 — Streaming chat completions:** provider streaming for OpenAI, Anthropic, and
+    Ollama; OpenAI-compatible SSE; usage reconciliation and stream-safe failover. Implemented.
+11. **Phase 11 — Structured JSON outputs:** provider-neutral JSON Schema requests mapped to native
+    OpenAI, Anthropic, and Ollama structured-output APIs, including streaming and schema-aware
+    token reservations. In review.
 
 ## Security boundary
 
