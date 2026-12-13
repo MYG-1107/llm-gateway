@@ -4,9 +4,9 @@ A multi-provider LLM gateway built with FastAPI. It provides one normalized chat
 API for OpenAI, Anthropic Claude, and Ollama, with team API-key authentication, distributed
 request/token quotas, persistent usage accounting, and daily/monthly spending budgets.
 
-> **Status:** Phase 7. The gateway includes provider adapters, team authentication, Redis quotas,
+> **Status:** Phase 8. The gateway includes provider adapters, team authentication, Redis quotas,
 > budgets, provider failover, circuit breakers, OpenTelemetry, Prometheus, Grafana, production
-> configuration guardrails, automated security checks, and container release workflows.
+> hardening, cost/latency-aware routing, and a cost-capped offline evaluation workflow.
 
 ## Features
 
@@ -21,6 +21,9 @@ request/token quotas, persistent usage accounting, and daily/monthly spending bu
 - Durable request-level usage history with model/provider, tokens, pricing snapshot, cost, status,
   and latency.
 - Ordered provider fallback, bounded exponential retries, and per-provider circuit breakers.
+- Configurable priority, lowest-estimated-cost, and lowest-observed-latency route ordering.
+- Offline evaluation datasets with lexical quality signals, provider latency, token usage, and cost reports.
+- Evaluation CLI requires explicit live-call opt-in, active model prices, and a preflight spend ceiling.
 - Redis-coordinated circuit state with a single half-open recovery probe across gateway workers.
 - Admin-only provider health diagnostics and fallback-aware budget reservations.
 - OpenTelemetry request/provider spans with optional OTLP/HTTP export.
@@ -297,12 +300,61 @@ saved price snapshot for that exact candidate. Historical prices are not changed
 updates. An explicit provider in a request bypasses cross-provider fallback, but its circuit
 breaker and transient retry policy still apply.
 
-Administrators can inspect provider configuration and circuit state:
+Administrators can inspect provider configuration, circuit state, the active routing strategy, and
+per-worker EWMA latency estimates for each provider's configured default model:
 
 ~~~bash
 curl http://localhost:8000/admin/v1/provider-health \
   -H "X-Admin-Token: $ADMIN_API_TOKEN"
 ~~~
+
+### Route optimization
+
+Set ROUTING_STRATEGY to one of the following values:
+
+| Strategy | Behaviour |
+|---|---|
+| priority | Default. Uses DEFAULT_PROVIDER and the configured FALLBACK_PROVIDERS order. |
+| lowest_cost | Ranks route candidates by estimated cost for the current prompt estimate and output-token ceiling, using active model prices. |
+| lowest_latency | Ranks candidates by successful-completion latency EWMA observed by this gateway worker. Candidates without samples retain configured order behind measured candidates. |
+
+The gateway reserves budget for the most expensive configured fallback candidate even when
+lowest_cost selects a cheaper primary route. This preserves the existing failover budget-safety
+invariant. Cost ordering is based on configured price records and the gateway's UTF-8 prompt-token
+estimate; it is not a provider-side quote. lowest_latency observations are process-local,
+reset on restart, and are not shared across replicas. Use priority where cold-start or
+cross-worker consistency is more important than adapting to recent latency.
+
+### Offline quality and cost evaluation
+
+The evaluation runner compares provider/model candidates over a JSONL dataset. Each sample must
+contain an id, prompt, and at least one scoring field: expected_keywords, expected_phrases,
+or reference_answer. Metrics include keyword coverage, phrase coverage, reference-token F1,
+latency, token usage, and cost. These lexical scores are heuristic signals, not semantic,
+factuality, safety, or human-preference judgments. Review representative outputs separately
+before changing production routing decisions.
+
+Use a synthetic, non-sensitive dataset and configure an active price for every candidate first.
+Apply database migrations before running the evaluator. Example:
+
+~~~bash
+python -m app.evaluation.cli \
+  --dataset evaluation/datasets/smoke.jsonl \
+  --candidate openai:gpt-4o-mini \
+  --max-samples 20 \
+  --max-output-tokens 128 \
+  --max-estimated-cost-usd 0.25 \
+  --output evaluation/reports/compare.json \
+  --live
+~~~
+
+--live is mandatory before provider calls. The evaluator runs sequentially, checks the total
+worst-case estimate against --max-estimated-cost-usd before making calls, and stops scheduling
+further samples when reported spend plus the next sample estimate would exceed the cap. This is a
+preflight and stop condition, not a provider-enforced hard billing limit: a single response or
+provider-side failure may still cost more than estimated. Reports contain sample IDs, scores,
+latencies, token counts, and costs, but do not include prompts, references, or model responses.
+Do not put personal, confidential, or customer data in evaluation datasets or sample IDs.
 
 
 ## Observability
@@ -457,6 +509,8 @@ pricing before enabling that model for client traffic.
 | GATEWAY_HOST_BIND | 127.0.0.1 | Host interface for the Compose gateway port |
 | GATEWAY_PORT | 8000 | Host port for the Compose gateway |
 | FALLBACK_PROVIDERS | [] | Ordered JSON list of fallback providers |
+| ROUTING_STRATEGY | priority | priority, lowest_cost, or lowest_latency |
+| ROUTING_LATENCY_EWMA_ALPHA | 0.2 | EWMA update weight for successful route latency samples |
 | PROVIDER_RETRY_ATTEMPTS | 1 | Retries per provider for transient failures |
 | PROVIDER_RETRY_BASE_SECONDS | 0.25 | Initial retry backoff |
 | PROVIDER_RETRY_MAX_SECONDS | 2 | Maximum retry backoff |
@@ -512,7 +566,7 @@ charges.
 6. **Phase 6 — Observability:** OpenTelemetry traces, Prometheus metrics, and Grafana dashboards. Implemented.
 7. **Phase 7 — Verification and deployment:** resilience tests, load tests, hardening, CI/CD,
    and deployment documentation. Implemented.
-8. **Phase 8 — Evaluation and optimization:** quality evaluation and cost/latency-aware routing.
+8. **Phase 8 — Evaluation and optimization:** JSONL evaluation, heuristic quality metrics, cost-aware routing, and per-worker latency-aware routing. Implemented.
 
 ## Security boundary
 
