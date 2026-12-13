@@ -34,6 +34,7 @@ from app.observability.tracing import create_tracer_provider
 from app.rate_limiting.base import RateLimiter
 from app.rate_limiting.redis_limiter import RedisTokenBucketLimiter
 from app.resilience.circuit_breaker import CircuitBreakerRegistry
+from app.resilience.routing_telemetry import RoutingTelemetry
 from app.security.middleware import RequestBodyLimitMiddleware
 from app.services.chat import ChatCompletionService
 
@@ -102,6 +103,12 @@ def create_app(
         failure_threshold=app_settings.circuit_breaker_failure_threshold,
         recovery_timeout_seconds=app_settings.circuit_breaker_recovery_seconds,
     )
+    routing_telemetry = RoutingTelemetry(
+        redis_client,
+        key_prefix=app_settings.redis_key_prefix,
+        ewma_alpha=app_settings.routing_failure_ewma_alpha,
+        observation_ttl_seconds=app_settings.routing_observation_ttl_seconds,
+    )
     gateway_metrics = GatewayMetrics()
     for provider_name in provider_registry:
         gateway_metrics.set_circuit_state(provider_name, "unknown")
@@ -116,6 +123,7 @@ def create_app(
         fallback_providers=app_settings.fallback_providers,
         routing_strategy=app_settings.routing_strategy,
         latency_ewma_alpha=app_settings.routing_latency_ewma_alpha,
+        routing_telemetry=routing_telemetry,
         max_retries=app_settings.provider_retry_attempts,
         retry_base_seconds=app_settings.provider_retry_base_seconds,
         retry_max_seconds=app_settings.provider_retry_max_seconds,
@@ -149,7 +157,7 @@ def create_app(
     is_production = app_settings.app_env.strip().lower() == "production"
     application = FastAPI(
         title=app_settings.app_name,
-        version="0.8.0",
+        version="0.9.0",
         description=(
             "A multi-provider LLM gateway with budgets, routing, resilience, and observability."
         ),
@@ -163,6 +171,7 @@ def create_app(
     application.state.session_factory = actual_session_factory
     application.state.rate_limiter = actual_rate_limiter
     application.state.circuit_breaker = circuit_breaker
+    application.state.routing_telemetry = routing_telemetry
     application.state.gateway_metrics = gateway_metrics
     application.state.tracer_provider = tracer_provider
     application.state.billing_service = UsageBillingService(
