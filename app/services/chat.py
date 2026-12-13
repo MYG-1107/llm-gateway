@@ -275,6 +275,12 @@ class ChatCompletionService:
     async def provider_health(self) -> dict:
         """Return provider configuration and circuit state for admin diagnostics."""
         states = await self.circuit_breaker.snapshot(list(self.providers))
+        if self.metrics is not None:
+            for provider_name, circuit in states.items():
+                self.metrics.set_circuit_state(
+                    provider_name,
+                    circuit.get("state", "unknown"),
+                )
         return {
             "default_provider": self.default_provider,
             "fallback_order": list(self.fallback_providers),
