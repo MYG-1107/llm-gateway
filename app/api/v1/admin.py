@@ -92,8 +92,8 @@ async def create_api_key(
     if team is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Team not found.")
 
-    if payload.expires_at is not None:
-        expires_at = payload.expires_at
+    expires_at = payload.expires_at
+    if expires_at is not None:
         if expires_at.tzinfo is None:
             expires_at = expires_at.replace(tzinfo=timezone.utc)
         if expires_at <= datetime.now(timezone.utc):
@@ -108,7 +108,7 @@ async def create_api_key(
         name=payload.name,
         key_prefix=api_key_display_prefix(plaintext_key),
         key_hash=hash_api_key(plaintext_key),
-        expires_at=payload.expires_at,
+        expires_at=expires_at,
     )
     session.add(key_record)
     await session.commit()
