@@ -300,7 +300,7 @@ curl http://localhost:8000/admin/v1/provider-health \
 
 ## Observability
 
-Phase 6 adds automatic FastAPI request spans and explicit spans around each upstream provider
+Phase 6 adds HTTP request spans and explicit spans around each upstream provider
 attempt. The provider spans contain provider, configured model, and attempt number attributes;
 they never include prompt content, API keys, authorization headers, or team identifiers.
 
@@ -346,7 +346,7 @@ ADMIN_API_TOKEN is used as a fallback when a dedicated metrics token is not conf
 Example scrape:
 
 ~~~bash
-curl http://localhost:8000/metrics \\
+curl http://localhost:8000/metrics \
   -H "Authorization: Bearer $ADMIN_API_TOKEN"
 ~~~
 
