@@ -71,6 +71,12 @@ class OllamaProvider:
         if options:
             payload["options"] = options
 
+        if request.response_format is not None:
+            payload["format"] = request.response_format.json_schema.schema_definition
+
+        if request.response_format is not None:
+            payload["format"] = request.response_format.json_schema.schema_definition
+
         try:
             response = await self._get_client().post("/api/chat", json=payload)
             response.raise_for_status()
