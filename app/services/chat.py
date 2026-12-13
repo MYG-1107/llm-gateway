@@ -434,7 +434,10 @@ class ChatCompletionService:
                                 raise ProviderUnavailableError()
                         except ProviderError as exc:
                             span.set_status(Status(StatusCode.ERROR, exc.error_code))
-                            span.add_event("provider.stream.failure", {"error.code": exc.error_code})
+                            span.add_event(
+                                "provider.stream.failure",
+                                {"error.code": exc.error_code},
+                            )
                             raise
                         except Exception:
                             span.set_status(
