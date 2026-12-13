@@ -360,6 +360,56 @@ def test_streaming_route_does_not_fail_over_after_output_begins() -> None:
     assert fallback.calls == 0
 
 
+def test_cancelled_stream_releases_half_open_probe_lease() -> None:
+    class BlockingStreamProvider(FakeProvider):
+        def __init__(self) -> None:
+            super().__init__()
+            self.calls = 0
+            self.started = asyncio.Event()
+            self.wait_forever = asyncio.Event()
+
+        async def stream(self, request):
+            self.calls += 1
+            if self.calls == 1:
+                raise ProviderUnavailableError()
+            yield ProviderStreamChunk(content="partial")
+            self.started.set()
+            await self.wait_forever.wait()
+            yield ProviderStreamChunk(
+                finish_reason="stop",
+                usage=None,
+            )
+
+    async def run() -> None:
+        provider = BlockingStreamProvider()
+        fallback = SequencedProvider("anthropic")
+        breaker = CircuitBreakerRegistry(
+            failure_threshold=1,
+            recovery_timeout_seconds=0,
+        )
+        service = make_service(provider, fallback, breaker=breaker)
+        service.fallback_providers = []
+
+        with pytest.raises(ProviderUnavailableError):
+            async for _event in service.stream_with_route(make_request()):
+                pass
+
+        async def consume_stream() -> None:
+            async for _event in service.stream_with_route(make_request()):
+                pass
+
+        task = asyncio.create_task(consume_stream())
+        await provider.started.wait()
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+        assert await breaker.allow_request("openai") is True
+        assert await breaker.allow_request("openai") is False
+
+    asyncio.run(run())
+
+
 def test_cancelled_half_open_probe_releases_its_lease() -> None:
     class BlockingProvider(FakeProvider):
         def __init__(self) -> None:
