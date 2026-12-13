@@ -20,7 +20,7 @@ def test_readiness_checks_provider_database_and_redis(client: TestClient) -> Non
     assert response.status_code == 200
     assert response.json() == {
         "status": "ready",
-        "provider": "fake",
+        "provider": "openai",
         "database": "ready",
         "rate_limiter": "ready",
     }
