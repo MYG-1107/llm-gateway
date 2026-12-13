@@ -6,6 +6,7 @@ import json
 from app.config import Settings
 from app.providers.ollama import OllamaProvider
 from app.schemas import ChatCompletionRequest, ChatMessage
+from tests.structured_output_support import STRUCTURED_RESPONSE_FORMAT, STRUCTURED_SCHEMA
 
 
 class FakeResponse:
@@ -53,6 +54,7 @@ def test_ollama_provider_normalizes_native_chat_response() -> None:
         messages=[ChatMessage(role="user", content="Hello")],
         temperature=0.3,
         max_tokens=64,
+        response_format=STRUCTURED_RESPONSE_FORMAT,
     )
     response = asyncio.run(provider.complete(request))
 
@@ -62,6 +64,7 @@ def test_ollama_provider_normalizes_native_chat_response() -> None:
         "temperature": 0.3,
         "num_predict": 64,
     }
+    assert fake_client.payload["format"] == STRUCTURED_SCHEMA
     assert response.model == "llama-test"
     assert response.choices[0].message.content == "Local model response"
     assert response.usage.total_tokens == 17
@@ -121,6 +124,7 @@ def test_ollama_provider_streams_native_ndjson_events() -> None:
     request = ChatCompletionRequest(
         messages=[ChatMessage(role="user", content="Hello")],
         max_tokens=20,
+        response_format=STRUCTURED_RESPONSE_FORMAT,
     )
 
     async def collect():
@@ -130,6 +134,7 @@ def test_ollama_provider_streams_native_ndjson_events() -> None:
     assert fake_client.method == "POST"
     assert fake_client.path == "/api/chat"
     assert fake_client.payload["stream"] is True
+    assert fake_client.payload["format"] == STRUCTURED_SCHEMA
     assert [event.content for event in events if event.content] == ["Local ", "stream"]
     assert events[-1].finish_reason == "stop"
     assert events[-1].usage is not None
