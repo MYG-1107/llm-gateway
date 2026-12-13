@@ -1,6 +1,5 @@
 """Authenticated, rate-limited, budget-controlled chat-completion endpoint."""
 
-import logging
 import time
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
@@ -15,8 +14,6 @@ from app.rate_limiting.base import RateLimitDecision, RateLimiter
 from app.schemas import ChatCompletionRequest, ChatCompletionResponse
 from app.services.chat import ChatCompletionService, ProviderRoute
 from app.tenancy.context import TeamContext
-
-logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/v1", tags=["chat"])
 
 
