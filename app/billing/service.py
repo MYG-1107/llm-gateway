@@ -1,0 +1,249 @@
+"""Transactional usage accounting and daily/monthly budget reservations."""
+
+from dataclasses import dataclass
+from datetime import date, datetime, timezone
+from decimal import Decimal
+from uuid import uuid4
+
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.billing.errors import ModelPricingNotConfigured, TeamBudgetExceeded
+from app.billing.models import BudgetWindow, ModelPricing, UsageRecord
+from app.billing.pricing import calculate_cost
+from app.tenancy.models import Team
+
+
+ZERO = Decimal("0")
+
+
+@dataclass(frozen=True, slots=True)
+class UsageReservation:
+    request_id: str
+    team_id: str
+    provider: str
+    model: str
+    reserved_cost_usd: Decimal
+
+
+class UsageBillingService:
+    """Reserve budget before inference and reconcile actual usage afterward.
+
+    A row lock on the owning team serializes budget reservations for that team in
+    PostgreSQL. Daily and monthly window balances are updated in the same transaction.
+    """
+
+    async def _get_window(
+        self,
+        session: AsyncSession,
+        *,
+        team_id: str,
+        period_type: str,
+        period_start: date,
+    ) -> BudgetWindow:
+        window = await session.scalar(
+            select(BudgetWindow)
+            .where(
+                BudgetWindow.team_id == team_id,
+                BudgetWindow.period_type == period_type,
+                BudgetWindow.period_start == period_start,
+            )
+            .with_for_update()
+        )
+        if window is None:
+            window = BudgetWindow(
+                team_id=team_id,
+                period_type=period_type,
+                period_start=period_start,
+                reserved_amount_usd=ZERO,
+                spent_amount_usd=ZERO,
+            )
+            session.add(window)
+            await session.flush()
+        return window
+
+    async def reserve(
+        self,
+        session: AsyncSession,
+        *,
+        team_id: str,
+        provider: str,
+        model: str,
+        estimated_input_tokens: int,
+        max_output_tokens: int,
+    ) -> UsageReservation:
+        """Atomically reserve both budget periods and persist a pending usage record."""
+        now = datetime.now(timezone.utc)
+        day_start = now.date()
+        month_start = day_start.replace(day=1)
+
+        team = await session.scalar(
+            select(Team).where(Team.id == team_id).with_for_update()
+        )
+        if team is None or not team.is_active:
+            raise TeamBudgetExceeded("The team is unavailable for billing.")
+
+        pricing = await session.scalar(
+            select(ModelPricing).where(
+                ModelPricing.provider == provider,
+                ModelPricing.model == model,
+                ModelPricing.is_active.is_(True),
+            )
+        )
+        if pricing is None:
+            raise ModelPricingNotConfigured()
+
+        input_rate = Decimal(pricing.input_price_per_million_usd)
+        output_rate = Decimal(pricing.output_price_per_million_usd)
+        reserved_cost = calculate_cost(
+            prompt_tokens=estimated_input_tokens,
+            completion_tokens=max_output_tokens,
+            input_price_per_million_usd=input_rate,
+            output_price_per_million_usd=output_rate,
+        )
+
+        daily = await self._get_window(
+            session,
+            team_id=team_id,
+            period_type="daily",
+            period_start=day_start,
+        )
+        monthly = await self._get_window(
+            session,
+            team_id=team_id,
+            period_type="monthly",
+            period_start=month_start,
+        )
+
+        daily_total = Decimal(daily.spent_amount_usd) + Decimal(daily.reserved_amount_usd)
+        monthly_total = Decimal(monthly.spent_amount_usd) + Decimal(
+            monthly.reserved_amount_usd
+        )
+        if team.daily_budget_usd is not None:
+            if daily_total + reserved_cost > Decimal(team.daily_budget_usd):
+                raise TeamBudgetExceeded()
+        if team.monthly_budget_usd is not None:
+            if monthly_total + reserved_cost > Decimal(team.monthly_budget_usd):
+                raise TeamBudgetExceeded()
+
+        daily.reserved_amount_usd = Decimal(daily.reserved_amount_usd) + reserved_cost
+        monthly.reserved_amount_usd = Decimal(monthly.reserved_amount_usd) + reserved_cost
+
+        request_id = str(uuid4())
+        usage = UsageRecord(
+            request_id=request_id,
+            team_id=team_id,
+            provider=provider,
+            model=model,
+            status="pending",
+            prompt_tokens=0,
+            completion_tokens=0,
+            input_price_per_million_usd=input_rate,
+            output_price_per_million_usd=output_rate,
+            reserved_cost_usd=reserved_cost,
+            actual_cost_usd=ZERO,
+            daily_period_start=day_start,
+            monthly_period_start=month_start,
+            created_at=now,
+        )
+        session.add(usage)
+        await session.commit()
+
+        return UsageReservation(
+            request_id=request_id,
+            team_id=team_id,
+            provider=provider,
+            model=model,
+            reserved_cost_usd=reserved_cost,
+        )
+
+    async def settle_success(
+        self,
+        session: AsyncSession,
+        *,
+        reservation: UsageReservation,
+        prompt_tokens: int,
+        completion_tokens: int,
+        latency_ms: int,
+    ) -> Decimal:
+        """Move the reservation into actual spend and record final provider usage."""
+        usage, daily, monthly = await self._load_pending(session, reservation)
+        actual_cost = calculate_cost(
+            prompt_tokens=prompt_tokens,
+            completion_tokens=completion_tokens,
+            input_price_per_million_usd=Decimal(usage.input_price_per_million_usd),
+            output_price_per_million_usd=Decimal(usage.output_price_per_million_usd),
+        )
+        reserved_cost = Decimal(usage.reserved_cost_usd)
+        daily.reserved_amount_usd = max(
+            ZERO, Decimal(daily.reserved_amount_usd) - reserved_cost
+        )
+        monthly.reserved_amount_usd = max(
+            ZERO, Decimal(monthly.reserved_amount_usd) - reserved_cost
+        )
+        daily.spent_amount_usd = Decimal(daily.spent_amount_usd) + actual_cost
+        monthly.spent_amount_usd = Decimal(monthly.spent_amount_usd) + actual_cost
+
+        usage.prompt_tokens = prompt_tokens
+        usage.completion_tokens = completion_tokens
+        usage.actual_cost_usd = actual_cost
+        usage.status = "succeeded"
+        usage.latency_ms = max(0, latency_ms)
+        usage.completed_at = datetime.now(timezone.utc)
+        await session.commit()
+        return actual_cost
+
+    async def settle_failure(
+        self,
+        session: AsyncSession,
+        *,
+        reservation: UsageReservation,
+        error_code: str,
+        latency_ms: int,
+    ) -> None:
+        """Release reserved budget while retaining a failed-request audit row."""
+        usage, daily, monthly = await self._load_pending(session, reservation)
+        reserved_cost = Decimal(usage.reserved_cost_usd)
+        daily.reserved_amount_usd = max(
+            ZERO, Decimal(daily.reserved_amount_usd) - reserved_cost
+        )
+        monthly.reserved_amount_usd = max(
+            ZERO, Decimal(monthly.reserved_amount_usd) - reserved_cost
+        )
+        usage.status = "failed"
+        usage.error_code = error_code[:80]
+        usage.latency_ms = max(0, latency_ms)
+        usage.completed_at = datetime.now(timezone.utc)
+        await session.commit()
+
+    async def _load_pending(
+        self,
+        session: AsyncSession,
+        reservation: UsageReservation,
+    ) -> tuple[UsageRecord, BudgetWindow, BudgetWindow]:
+        await session.scalar(
+            select(Team).where(Team.id == reservation.team_id).with_for_update()
+        )
+        usage = await session.scalar(
+            select(UsageRecord)
+            .where(UsageRecord.request_id == reservation.request_id)
+            .with_for_update()
+        )
+        if usage is None:
+            raise RuntimeError("Usage reservation was not found.")
+        if usage.status != "pending":
+            raise RuntimeError("Usage reservation has already been reconciled.")
+
+        daily = await self._get_window(
+            session,
+            team_id=reservation.team_id,
+            period_type="daily",
+            period_start=usage.daily_period_start,
+        )
+        monthly = await self._get_window(
+            session,
+            team_id=reservation.team_id,
+            period_type="monthly",
+            period_start=usage.monthly_period_start,
+        )
+        return usage, daily, monthly
