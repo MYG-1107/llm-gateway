@@ -69,26 +69,29 @@ class Settings(BaseSettings):
                 ("replace-", "change-", "example-", "your-")
             ):
                 raise ValueError(
-                    "ADMIN_API_TOKEN must be a non-placeholder secret of at least 32 characters."
+                    "ADMIN_API_TOKEN must be a non-placeholder secret "
+                    "of at least 32 characters."
                 )
             if not self.allowed_hosts or "*" in self.allowed_hosts:
                 raise ValueError(
                     "ALLOWED_HOSTS must list explicit hostnames in production."
                 )
+
             metrics_secret = (
                 self.metrics_bearer_token.get_secret_value().strip()
                 if self.metrics_bearer_token
                 else ""
             )
             if metrics_secret and (
-                len(metrics_secret) < 32 or metrics_secret.lower().startswith(
+                len(metrics_secret) < 32
+                or metrics_secret.lower().startswith(
                     ("replace-", "change-", "example-", "your-")
                 )
             ):
-                    raise ValueError(
-                        "METRICS_BEARER_TOKEN must be a non-placeholder secret "
-                        "of at least 32 characters."
-                    )
+                raise ValueError(
+                    "METRICS_BEARER_TOKEN must be a non-placeholder secret "
+                    "of at least 32 characters."
+                )
         return self
 
     @property
