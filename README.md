@@ -11,7 +11,7 @@ request/token quotas, persistent usage accounting, and daily/monthly spending bu
 ## Features
 
 - Shared provider interface for OpenAI, Anthropic, and Ollama.
-- Normalized FastAPI chat-completions endpoint.
+- Normalized FastAPI chat-completions endpoint with OpenAI-compatible Server-Sent Events (SSE) streaming.
 - Persisted teams and API-key records; only SHA-256 API-key digests are stored.
 - Admin-token-protected team, key, pricing, budget, and usage-report endpoints.
 - Atomic Redis Lua token buckets for per-team request/minute and token/minute limits.
@@ -263,6 +263,27 @@ curl -X POST http://localhost:8000/v1/chat/completions \
 The provider field is optional. When omitted, DEFAULT_PROVIDER is tried first, followed by the
 ordered FALLBACK_PROVIDERS list. Supported providers are openai, anthropic, and ollama. Supplying
 an explicit provider pins the request to that provider and disables cross-provider failover.
+
+Set `"stream": true` to receive OpenAI-compatible Server-Sent Events instead of a single JSON
+response. The stream sends assistant text deltas, a final finish reason, provider-reported token
+usage, and the `[DONE]` marker. Example:
+
+~~~json
+{
+  "messages": [{"role": "user", "content": "Explain event-driven systems."}],
+  "max_tokens": 256,
+  "stream": true
+}
+~~~
+
+Streaming requests pass through the same authentication, rate-limit, routing, and maximum-route-cost
+budget reservation as non-streaming requests. The final usage event settles the reservation using
+the provider/model that actually completed the stream. The gateway can retry or fail over only
+before it emits the first stream event; after output begins, it reports an interruption instead of
+joining partial output from different providers. Client disconnects cancel the upstream stream and
+mark the usage request failed. A stream interrupted before final usage cannot be reconciled to an
+exact provider token count; the gateway releases its reservation and records the failure.
+
 
 
 ## Provider routing and resilience
@@ -579,7 +600,8 @@ charges.
 7. **Phase 7 — Verification and deployment:** resilience tests, load tests, hardening, CI/CD,
    and deployment documentation. Implemented.
 8. **Phase 8 — Evaluation and optimization:** JSONL evaluation, heuristic quality metrics, cost-aware routing, and latency-aware routing. Implemented.
-9. **Phase 9 — Distributed routing intelligence:** shared latency/failure telemetry, circuit-aware route ordering, stale-observation expiry, and admin diagnostics. In review.
+9. **Phase 9 — Distributed routing intelligence:** shared latency/failure telemetry, circuit-aware route ordering, stale-observation expiry, and admin diagnostics. Implemented.
+10. **Phase 10 — Streaming chat completions:** provider streaming for OpenAI, Anthropic, and Ollama; OpenAI-compatible SSE; usage reconciliation and stream-safe failover. In review.
 
 ## Security boundary
 
