@@ -1,13 +1,15 @@
 """Prometheus endpoint, metrics privacy, and OpenTelemetry tracing tests."""
 
 import asyncio
+import json
+from pathlib import Path
 
 from fastapi.testclient import TestClient
 from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 
 from app.config import Settings
-from app.observability.tracing import create_tracer_provider
+from app.observability.tracing import create_tracer_provider, parse_otlp_headers
 from app.schemas import ChatCompletionRequest, ChatMessage
 from app.services.chat import ChatCompletionService
 from tests.fakes import FakeProvider
@@ -93,3 +95,31 @@ def test_provider_attempts_create_spans_without_recording_prompt_content() -> No
         assert private_prompt not in str(spans[0].attributes)
     finally:
         tracer_provider.shutdown()
+
+
+
+def test_otlp_headers_parse_values_with_spaces() -> None:
+    headers = parse_otlp_headers("Authorization=Bearer trace-token, x-tenant = gateway")
+
+    assert headers == {
+        "Authorization": "Bearer trace-token",
+        "x-tenant": "gateway",
+    }
+
+
+def test_grafana_dashboard_json_is_valid_and_contains_core_panels() -> None:
+    dashboard_path = (
+        Path(__file__).parents[1]
+        / "deploy"
+        / "observability"
+        / "grafana"
+        / "dashboards"
+        / "llm-gateway-overview.json"
+    )
+    dashboard = json.loads(dashboard_path.read_text(encoding="utf-8"))
+
+    assert dashboard["uid"] == "llm-gateway-overview"
+    titles = {panel["title"] for panel in dashboard["panels"]}
+    assert "HTTP Latency P95" in titles
+    assert "Provider Fallbacks / Second" in titles
+    assert "Actual Cost / Hour (USD)" in titles
