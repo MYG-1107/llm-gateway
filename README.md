@@ -1,115 +1,130 @@
 # LLM Gateway
 
-A production-minded foundation for a multi-provider Large Language Model gateway. The gateway
-exposes a normalized chat-completions API and isolates provider-specific SDK or HTTP code behind
-a small asynchronous adapter interface.
+A multi-provider LLM gateway built with FastAPI. It gives client applications one normalized
+chat-completions API for OpenAI, Anthropic Claude, and Ollama, with team-level API-key
+authentication and distributed request/token quotas.
 
-> **Status:** Phase 2. OpenAI, Anthropic Claude, and Ollama adapters are available through one
-> provider registry and a shared response contract. Multi-tenant authentication, distributed
-> rate limiting, budgets, automatic fallback, and observability are planned for later phases.
+> **Status:** Phase 3. Multi-provider integration, persisted team/API-key management, and
+> Redis-backed per-team quotas are implemented. Cost budgets, provider fallback, circuit
+> breakers, and observability are planned for later phases.
 
-## Capabilities
+## Features
 
-- FastAPI application factory and versioned API routes.
-- Shared request/response schemas and an asynchronous provider protocol.
-- OpenAI integration through the official Python SDK.
-- Anthropic integration through the official Python SDK and Messages API.
-- Ollama integration through its native local /api/chat endpoint.
-- Explicit provider selection per request or an environment-configured default.
-- Liveness, readiness, and configured-model discovery endpoints.
-- Environment-based configuration and secret-aware API key settings.
-- Deterministic tests using fake SDK/HTTP clients; no paid provider request is needed for CI.
-- Ruff linting, pytest, Docker support, and GitHub Actions.
+- Shared provider interface for OpenAI, Anthropic, and Ollama.
+- Normalized FastAPI chat-completions endpoint.
+- Persisted teams and API-key records using SQLAlchemy and PostgreSQL.
+- High-entropy API keys; only SHA-256 digests are stored in the database.
+- One-time display of newly created plaintext API keys.
+- Admin-token-protected team, key-creation, and key-revocation endpoints.
+- Authenticated model discovery.
+- Atomic Redis Lua token buckets for per-team request/minute and token/minute limits.
+- Token reservation before inference and unused-token refunds afterward.
+- Alembic migrations, Docker Compose, automated tests, Ruff, and GitHub Actions.
 
 ## Architecture
 
 ~~~text
 Client
   |
+  | Authorization: Bearer lgw_...
   v
-FastAPI routes
+FastAPI Gateway
   |
-  v
-ChatCompletionService
+  +---- API Key Authentication ---- PostgreSQL
+  |
+  +---- Team Quota Policy --------- PostgreSQL
+  |
+  +---- Atomic Token Buckets ------ Redis
   |
   v
 Provider Registry
-  |
-  +---- OpenAIProvider ---- OpenAI Python SDK
-  |
-  +---- AnthropicProvider - Anthropic Python SDK
-  |
-  +---- OllamaProvider --- HTTPX ---- Ollama /api/chat
+  +---- OpenAI
+  +---- Anthropic
+  +---- Ollama
 ~~~
-
-The API layer depends on the provider interface rather than vendor SDK types. Every adapter
-converts its upstream response into the same gateway chat-completion schema.
 
 ## Requirements
 
 - Python 3.11 or newer.
-- An OpenAI API key and/or Anthropic API key for those hosted providers.
-- A running Ollama server with the configured model pulled for local inference.
-- Docker (optional).
+- PostgreSQL 14+ and Redis 6+ for multi-tenant deployment.
+- An API credential for the hosted LLM provider(s) being used.
+- Ollama and the selected model when using local inference.
+- Docker Compose (recommended for local infrastructure).
 
-## Run locally
+## Run with Docker Compose
 
-1. Create and activate a virtual environment.
-2. Install development dependencies:
-
-   ~~~bash
-   python -m venv .venv
-   source .venv/bin/activate
-   # Windows PowerShell: .venv\Scripts\Activate.ps1
-   python -m pip install -e ".[dev]"
-   ~~~
-
-3. Copy .env.example to .env. Set credentials for the hosted provider(s) you intend to use.
-4. Set DEFAULT_PROVIDER to openai, anthropic, or ollama.
-5. Start the API:
+1. Copy .env.example to .env.
+2. Set a long random ADMIN_API_TOKEN; also add the provider key(s) you use.
+3. Start the stack:
 
    ~~~bash
-   uvicorn app.main:app --reload
+   docker compose up --build
    ~~~
 
-The API is available at http://localhost:8000. Interactive API documentation is at
-http://localhost:8000/docs.
+Docker Compose starts PostgreSQL, Redis, and the gateway. The gateway container runs
+Alembic migrations before starting Uvicorn. The gateway is available at
+http://localhost:8000; API documentation is at http://localhost:8000/docs.
 
-### Using Ollama
-
-Install and start Ollama, then pull the model configured in OLLAMA_MODEL (default llama3.2):
+## Run locally without Docker
 
 ~~~bash
-ollama pull llama3.2
+python -m venv .venv
+source .venv/bin/activate
+# Windows PowerShell: .venv\Scripts\Activate.ps1
+python -m pip install -e ".[dev]"
+alembic upgrade head
+uvicorn app.main:app --reload
 ~~~
 
-The default endpoint is http://localhost:11434. Change OLLAMA_BASE_URL when Ollama runs on
-another host or port. A containerized gateway needs a reachable Ollama hostname; localhost
-inside the gateway container refers to that container itself.
+Set DATABASE_URL, REDIS_URL, ADMIN_API_TOKEN, and provider settings in .env. For an isolated
+development setup, DATABASE_URL may use SQLite with the async driver:
+sqlite+aiosqlite:///./llm_gateway.db. PostgreSQL and Redis are recommended for deployment.
 
-## Configuration
+## Provision a team and API key
 
-| Environment variable | Default | Purpose |
-|---|---|---|
-| DEFAULT_PROVIDER | openai | Default provider used when a request omits provider |
-| PROVIDER_TIMEOUT_SECONDS | 30 | Per-request upstream timeout |
-| OPENAI_API_KEY | unset | OpenAI credential |
-| OPENAI_MODEL | gpt-4o-mini | Default OpenAI model |
-| OPENAI_BASE_URL | unset | Optional OpenAI-compatible API endpoint |
-| ANTHROPIC_API_KEY | unset | Anthropic credential |
-| ANTHROPIC_MODEL | claude-sonnet-5-5 | Default Claude model |
-| ANTHROPIC_MAX_TOKENS | 1024 | Default Claude output-token limit |
-| OLLAMA_BASE_URL | http://localhost:11434 | Ollama server endpoint |
-| OLLAMA_MODEL | llama3.2 | Default local model |
-| APP_ENV | development | Application environment label |
-| LOG_LEVEL | INFO | Python logging level |
+Administrative endpoints require the X-Admin-Token header. The token is read from
+ADMIN_API_TOKEN; the administrative API returns HTTP 503 when no admin token is configured.
 
-Hosted providers are listed by /v1/models only when their credentials are configured. Ollama
-is listed when its endpoint is configured; this is a configuration check, not a network probe.
-The readiness endpoint checks configuration of the selected default provider. It does not send
-a billable hosted-provider request or verify that the Ollama daemon is responding.
+### Create a team
 
-## API
+~~~bash
+curl -X POST http://localhost:8000/admin/v1/teams \
+  -H "Content-Type: application/json" \
+  -H "X-Admin-Token: $ADMIN_API_TOKEN" \
+  -d '{
+    "name": "analytics",
+    "requests_per_minute": 30,
+    "tokens_per_minute": 30000
+  }'
+~~~
+
+Save the returned team ID for API-key creation.
+
+### Create a team API key
+
+~~~bash
+curl -X POST http://localhost:8000/admin/v1/teams/TEAM_ID/api-keys \
+  -H "Content-Type: application/json" \
+  -H "X-Admin-Token: $ADMIN_API_TOKEN" \
+  -d '{"name": "analytics-service"}'
+~~~
+
+The plaintext key is returned once. Store it in a secret manager. The database stores only its
+SHA-256 digest and a short display prefix; the original secret cannot be retrieved later.
+
+### Revoke a key
+
+~~~bash
+curl -X DELETE http://localhost:8000/admin/v1/api-keys/API_KEY_ID \
+  -H "X-Admin-Token: $ADMIN_API_TOKEN"
+~~~
+
+A revoked key immediately fails subsequent authentication checks.
+
+## Gateway API
+
+All /v1 endpoints require an API key in the Authorization header. Health endpoints remain
+unauthenticated.
 
 ### Liveness and readiness
 
@@ -118,44 +133,86 @@ curl http://localhost:8000/health/live
 curl http://localhost:8000/health/ready
 ~~~
 
-### List configured provider models
+Readiness checks the default provider configuration, database connectivity, and Redis
+connectivity. It does not make a billable LLM request.
+
+### List available models
 
 ~~~bash
-curl http://localhost:8000/v1/models
+curl http://localhost:8000/v1/models \
+  -H "Authorization: Bearer $LLM_GATEWAY_API_KEY"
 ~~~
 
-### Chat completion using the default provider
+### Chat completion
 
 ~~~bash
-curl http://localhost:8000/v1/chat/completions \
+curl -X POST http://localhost:8000/v1/chat/completions \
+  -H "Authorization: Bearer $LLM_GATEWAY_API_KEY" \
   -H "Content-Type: application/json" \
   -d '{
+    "provider": "openai",
     "messages": [
-      {"role": "user", "content": "Explain the purpose of an LLM gateway."}
+      {"role": "user", "content": "Explain multi-tenant LLM gateways."}
     ],
-    "temperature": 0.2,
-    "max_tokens": 120
+    "max_tokens": 256
   }'
 ~~~
 
-### Explicit provider selection
+The provider field is optional. When omitted, DEFAULT_PROVIDER is selected. Supported providers
+are openai, anthropic, and ollama.
+
+## Rate-limit behaviour
+
+Each team has two independent per-minute policies:
+
+- **Requests/minute:** one request token is consumed when a request is admitted.
+- **Tokens/minute:** an estimated allowance is reserved before the provider is called.
+
+The reservation uses UTF-8 prompt byte length plus message overhead and the request's max_tokens
+ceiling. When max_tokens is omitted, DEFAULT_COMPLETION_MAX_TOKENS is applied as the gateway
+completion ceiling. On success, unused reserved tokens are refunded using the provider's actual
+usage. On upstream failure, the token reservation is refunded but the request attempt remains
+counted.
+
+Both buckets refill continuously over a 60-second window and are evaluated atomically in one
+Redis Lua script. A rejected request receives HTTP 429, a structured error, and a Retry-After
+header. Team request and token policies are isolated by team ID.
+
+The token estimator is an admission-control estimate, not a provider tokenizer. A later cost
+phase will persist exact usage and enforce spend budgets.
+
+## Configuration
+
+| Variable | Default | Purpose |
+|---|---|---|
+| DEFAULT_PROVIDER | openai | Default LLM provider |
+| DEFAULT_COMPLETION_MAX_TOKENS | 1024 | Completion ceiling and default reservation |
+| PROVIDER_TIMEOUT_SECONDS | 30 | Provider request timeout |
+| OPENAI_API_KEY | unset | OpenAI credential |
+| OPENAI_MODEL | gpt-4o-mini | Default OpenAI model |
+| ANTHROPIC_API_KEY | unset | Anthropic credential |
+| ANTHROPIC_MODEL | configured in settings | Default Claude model |
+| OLLAMA_BASE_URL | http://localhost:11434 | Ollama server URL |
+| OLLAMA_MODEL | llama3.2 | Default Ollama model |
+| DATABASE_URL | SQLite development URL | Async SQLAlchemy database URL |
+| REDIS_URL | redis://localhost:6379/0 | Redis connection |
+| REDIS_KEY_PREFIX | llm-gateway | Redis key namespace |
+| ADMIN_API_TOKEN | unset | Secret protecting admin endpoints |
+| APP_ENV | development | Environment label |
+| LOG_LEVEL | INFO | Logging level |
+
+Never commit .env or expose ADMIN_API_TOKEN or a team API key in source control, logs, or
+client-side applications.
+
+## Database migrations
 
 ~~~bash
-curl http://localhost:8000/v1/chat/completions \
-  -H "Content-Type: application/json" \
-  -d '{
-    "provider": "anthropic",
-    "messages": [
-      {"role": "system", "content": "Answer concisely."},
-      {"role": "user", "content": "What is a provider adapter?"}
-    ],
-    "max_tokens": 120
-  }'
+alembic upgrade head
+alembic downgrade -1
 ~~~
 
-Set provider to openai, anthropic, or ollama. If omitted, DEFAULT_PROVIDER is used. The optional
-model field overrides that provider's configured default model. All providers return the same
-gateway response structure with a normalized assistant message and token usage.
+The initial migration creates the teams and api_keys tables. Team limits are stored in the
+database; short-lived token-bucket state is stored in Redis.
 
 ## Tests and linting
 
@@ -164,29 +221,19 @@ python -m pytest
 python -m ruff check .
 ~~~
 
-The test suite uses mocked provider clients and does not call external LLM services or incur
-inference charges.
+The suite uses temporary SQLite databases, fake providers, and a fake rate limiter. It does not
+require PostgreSQL, Redis, or paid LLM API calls.
 
-## Docker
-
-~~~bash
-docker build -t llm-gateway:phase-2 .
-docker run --rm -p 8000:8000 --env-file .env llm-gateway:phase-2
-~~~
-
-When using Ollama from Docker, set OLLAMA_BASE_URL to an address reachable from the container.
-Do not assume localhost refers to the host machine.
-
-## Phase roadmap
+## Roadmap
 
 1. **Phase 1 — Gateway foundation:** FastAPI, provider interface, OpenAI adapter, health,
    configuration, tests, Docker, and CI.
-2. **Phase 2 — Multiple providers:** Anthropic and Ollama adapters, provider registry, explicit
-   provider selection, shared response normalization, and provider-specific tests.
-3. **Phase 3 — Multi-tenancy and rate limiting:** client/team API keys, Redis token bucket,
-   request limits, and token quotas.
-4. **Phase 4 — Budget management:** persistent usage records, budget reservations, cost
-   reconciliation, and team spending policies.
+2. **Phase 2 — Multiple providers:** Anthropic and Ollama adapters, provider registry, provider
+   selection, and response normalization.
+3. **Phase 3 — Multi-tenancy and rate limiting:** team records, hashed API keys, admin key
+   lifecycle, authenticated endpoints, and Redis request/token buckets.
+4. **Phase 4 — Budget management:** persistent usage records, cost calculation, budget
+   reservation/reconciliation, and daily/monthly team spending policies.
 5. **Phase 5 — Routing and resilience:** primary/fallback routes, bounded retries, circuit
    breakers, and provider health.
 6. **Phase 6 — Observability:** OpenTelemetry traces, Prometheus metrics, and Grafana dashboards.
@@ -196,7 +243,7 @@ Do not assume localhost refers to the host machine.
 
 ## Security boundary
 
-This phase is still a development foundation, not a public multi-tenant production service.
-Client/team authentication, request authorization, rate limits, and budget enforcement are not
-implemented yet. Keep it behind a trusted network until those policy phases are complete.
+Phase 3 introduces client API-key authentication and team quotas, but does not yet implement
+spend budgets or provider fallback. Protect the admin token, use TLS at the edge, restrict
+database/Redis network access, and keep provider credentials in a secret manager.
 See SECURITY.md.
