@@ -158,7 +158,7 @@ def create_app(
     is_production = app_settings.app_env.strip().lower() == "production"
     application = FastAPI(
         title=app_settings.app_name,
-        version="0.9.0",
+        version="0.10.0",
         description=(
             "A multi-provider LLM gateway with budgets, routing, resilience, and observability."
         ),
