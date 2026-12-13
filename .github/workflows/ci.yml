@@ -42,12 +42,13 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           python -m pip install -e ".[dev]"
+          python -m pip install --upgrade "setuptools>=84.1.0"
 
       - name: Run Ruff
         run: python -m ruff check .
 
       - name: Audit Python dependencies
-        run: pip-audit
+        run: pip-audit --skip-editable
 
       - name: Compile application, tests, and load-test scripts
         run: python -m compileall -q app tests load-tests
