@@ -65,18 +65,25 @@ class Settings(BaseSettings):
         if self.app_env.strip().lower() == "production":
             if not self.admin_api_token:
                 raise ValueError("ADMIN_API_TOKEN is required in production.")
-            if len(self.admin_api_token.get_secret_value()) < 32:
-                raise ValueError("ADMIN_API_TOKEN must contain at least 32 characters.")
+            admin_secret = self.admin_api_token.get_secret_value()
+            if len(admin_secret) < 32 or admin_secret.lower().startswith(
+                ("replace-", "change-", "example-", "your-")
+            ):
+                raise ValueError(
+                    "ADMIN_API_TOKEN must be a non-placeholder secret of at least 32 characters."
+                )
             if not self.allowed_hosts or "*" in self.allowed_hosts:
                 raise ValueError(
                     "ALLOWED_HOSTS must list explicit hostnames in production."
                 )
-            if self.metrics_bearer_token and len(
-                self.metrics_bearer_token.get_secret_value()
-            ) < 32:
-                raise ValueError(
-                    "METRICS_BEARER_TOKEN must contain at least 32 characters."
-                )
+            if self.metrics_bearer_token:
+                metrics_secret = self.metrics_bearer_token.get_secret_value()
+                if len(metrics_secret) < 32 or metrics_secret.lower().startswith(
+                    ("replace-", "change-", "example-", "your-")
+                ):
+                    raise ValueError(
+                        "METRICS_BEARER_TOKEN must be a non-placeholder secret of at least 32 characters."
+                    )
         return self
 
     @property
