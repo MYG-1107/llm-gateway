@@ -82,10 +82,31 @@ class EvaluationRunner:
             )
 
         candidate_reports = []
+        actual_spend = Decimal("0")
+        budget_stopped = False
         for candidate in self.candidates:
             provider = self.providers[candidate.provider]
             sample_reports = []
             for sample in samples:
+                prompt_tokens_estimate = estimate_input_tokens(
+                    [ChatMessage(role="user", content=sample.prompt)]
+                )
+                sample_cost_estimate = calculate_cost(
+                    prompt_tokens=prompt_tokens_estimate,
+                    completion_tokens=self.max_output_tokens,
+                    input_price_per_million_usd=candidate.input_price_per_million_usd,
+                    output_price_per_million_usd=candidate.output_price_per_million_usd,
+                )
+                if budget_stopped or actual_spend + sample_cost_estimate > max_estimated_cost_usd:
+                    budget_stopped = True
+                    sample_reports.append(
+                        {
+                            "sample_id": sample.sample_id,
+                            "status": "skipped_cost_ceiling",
+                            "latency_ms": 0,
+                        }
+                    )
+                    continue
                 request = ChatCompletionRequest(
                     model=candidate.model,
                     messages=[ChatMessage(role="user", content=sample.prompt)],
@@ -106,6 +127,9 @@ class EvaluationRunner:
                         input_price_per_million_usd=candidate.input_price_per_million_usd,
                         output_price_per_million_usd=candidate.output_price_per_million_usd,
                     )
+                    actual_spend += actual_cost
+                    if actual_spend > max_estimated_cost_usd:
+                        budget_stopped = True
                     scores = score_response(output, sample)
                     sample_reports.append(
                         {
@@ -137,9 +161,15 @@ class EvaluationRunner:
                 for row in successes
                 if row.get("quality_score") is not None
             ]
-            latencies = [row["latency_ms"] for row in sample_reports]
+            timed_rows = [
+                row for row in sample_reports if row["status"] in {"succeeded", "failed"}
+            ]
+            latencies = [row["latency_ms"] for row in timed_rows]
             latencies_sorted = sorted(latencies)
             p95_index = max(0, math.ceil(0.95 * len(latencies_sorted)) - 1)
+            skipped_count = sum(
+                1 for row in sample_reports if row["status"] == "skipped_cost_ceiling"
+            )
             average_quality = (
                 round(sum(quality) / len(quality), 4) if quality else None
             )
@@ -158,9 +188,14 @@ class EvaluationRunner:
                     "summary": {
                         "sample_count": len(sample_reports),
                         "success_count": len(successes),
-                        "failure_count": len(sample_reports) - len(successes),
-                        "average_latency_ms": round(sum(latencies) / len(latencies), 2),
-                        "p95_latency_ms": latencies_sorted[p95_index],
+                        "failure_count": sum(
+                            1 for row in sample_reports if row["status"] == "failed"
+                        ),
+                        "skipped_count": skipped_count,
+                        "average_latency_ms": (
+                            round(sum(latencies) / len(latencies), 2) if latencies else None
+                        ),
+                        "p95_latency_ms": latencies_sorted[p95_index] if latencies_sorted else None,
                         "average_quality_score": average_quality,
                         "total_actual_cost_usd": str(total_actual_cost),
                         "prompt_tokens": sum(row.get("prompt_tokens", 0) for row in successes),
@@ -179,6 +214,8 @@ class EvaluationRunner:
             "max_output_tokens": self.max_output_tokens,
             "max_estimated_cost_usd": str(max_estimated_cost_usd),
             "estimated_worst_case_cost_usd": str(estimated_upper_bound),
+            "actual_reported_cost_usd": str(actual_spend),
+            "budget_stopped_early": budget_stopped,
             "scoring_note": (
                 "Lexical coverage/token-overlap metrics are heuristic signals, not "
                 "semantic, factuality, safety, or human-preference judgments."
