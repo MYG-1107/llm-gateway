@@ -1,5 +1,7 @@
 """Environment-based application settings."""
 
+from typing import Literal
+
 from pydantic import Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -18,12 +20,26 @@ class Settings(BaseSettings):
     app_env: str = "development"
     log_level: str = "INFO"
 
+    default_provider: Literal["openai", "anthropic", "ollama"] = "openai"
+    provider_timeout_seconds: float = Field(default=30.0, gt=0, le=300)
+
     openai_api_key: SecretStr | None = None
     openai_model: str = Field(default="gpt-4o-mini", min_length=1)
     openai_base_url: str | None = None
-    provider_timeout_seconds: float = Field(default=30.0, gt=0, le=300)
+
+    anthropic_api_key: SecretStr | None = None
+    anthropic_model: str = Field(default="claude-sonnet-5-5", min_length=1)
+    anthropic_max_tokens: int = Field(default=1024, gt=0)
+
+    ollama_base_url: str = Field(default="http://localhost:11434", min_length=1)
+    ollama_model: str = Field(default="llama3.2", min_length=1)
 
     @property
     def has_openai_credentials(self) -> bool:
         """Return whether an OpenAI credential has been configured."""
         return bool(self.openai_api_key and self.openai_api_key.get_secret_value())
+
+    @property
+    def has_anthropic_credentials(self) -> bool:
+        """Return whether an Anthropic credential has been configured."""
+        return bool(self.anthropic_api_key and self.anthropic_api_key.get_secret_value())
