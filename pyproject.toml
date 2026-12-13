@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "llm-gateway"
-version = "0.6.0"
+version = "0.7.0"
 description = "A multi-provider LLM gateway with routing, resilience, budgets, and observability."
 readme = "README.md"
 requires-python = ">=3.11"
@@ -32,7 +32,12 @@ dev = [
     "pytest>=8.0,<9.0",
     "pytest-cov>=5.0,<7.0",
     "ruff>=0.5,<1.0",
+    "pip-audit>=2.7,<3.0",
+    "PyYAML>=6.0,<7.0",
 ]
+
+[project.optional-dependencies]
+load = ["locust>=2.31,<3.0"]
 
 [tool.setuptools.packages.find]
 include = ["app*"]
