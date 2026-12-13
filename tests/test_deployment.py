@@ -49,7 +49,7 @@ def test_release_workflow_publishes_tagged_container_images() -> None:
         (ROOT / ".github/workflows/release-container.yml").read_text(encoding="utf-8")
     )
 
-    assert workflow["jobs"]["publish"]["permissions"]["packages"] == "write"
+    assert workflow["permissions"]["packages"] == "write"
     assert any("docker/build-push-action" in step.get("uses", "")
                for step in workflow["jobs"]["publish"]["steps"])
 
