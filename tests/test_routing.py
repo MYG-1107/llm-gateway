@@ -236,6 +236,33 @@ def test_lowest_latency_strategy_penalizes_transient_failures() -> None:
     asyncio.run(run())
 
 
+def test_lowest_cost_strategy_penalizes_transient_failures_before_cost() -> None:
+    async def run() -> None:
+        service = make_service(
+            SequencedProvider("openai"),
+            SequencedProvider("anthropic"),
+            routing_strategy="lowest_cost",
+        )
+        routes = service.resolve_routes(make_request())
+        await service.routing_telemetry.record_failure("openai", "primary-model")
+        await service.routing_telemetry.record_success(
+            "anthropic",
+            "fallback-model",
+            0.200,
+        )
+
+        ordered = await service.order_routes(
+            routes,
+            route_costs={
+                ("openai", "primary-model"): Decimal("0.00001"),
+                ("anthropic", "fallback-model"): Decimal("0.00020"),
+            },
+        )
+        assert [route.provider for route in ordered] == ["anthropic", "openai"]
+
+    asyncio.run(run())
+
+
 def test_optimized_routes_put_open_circuits_after_closed_candidates() -> None:
     async def run() -> None:
         breaker = CircuitBreakerRegistry(failure_threshold=1, recovery_timeout_seconds=30)
