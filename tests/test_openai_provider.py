@@ -9,6 +9,7 @@ from app.config import Settings
 from app.providers.errors import ProviderConfigurationError
 from app.providers.openai import OpenAIProvider
 from app.schemas import ChatCompletionRequest, ChatMessage
+from tests.structured_output_support import STRUCTURED_RESPONSE_FORMAT
 
 
 def test_openai_provider_requires_credentials() -> None:
@@ -79,6 +80,7 @@ def test_openai_provider_streams_deltas_and_final_usage() -> None:
     request = ChatCompletionRequest(
         messages=[ChatMessage(role="user", content="Hello")],
         max_tokens=24,
+        response_format=STRUCTURED_RESPONSE_FORMAT,
     )
 
     async def collect():
@@ -87,6 +89,7 @@ def test_openai_provider_streams_deltas_and_final_usage() -> None:
     events = asyncio.run(collect())
     assert completions.payload["stream"] is True
     assert completions.payload["stream_options"] == {"include_usage": True}
+    assert completions.payload["response_format"] == STRUCTURED_RESPONSE_FORMAT
     assert [event.content for event in events if event.content] == ["Hello ", "world"]
     assert events[-1].finish_reason == "stop"
     assert events[-1].usage is not None
@@ -133,11 +136,13 @@ def test_openai_provider_normalizes_sdk_response_without_network() -> None:
     request = ChatCompletionRequest(
         messages=[ChatMessage(role="user", content="Hello")],
         max_tokens=40,
+        response_format=STRUCTURED_RESPONSE_FORMAT,
     )
     response = asyncio.run(provider.complete(request))
 
     assert completions.received_payload["model"] == "configured-model"
     assert completions.received_payload["max_tokens"] == 40
+    assert completions.received_payload["response_format"] == STRUCTURED_RESPONSE_FORMAT
     assert response.id == "chatcmpl-mocked"
     assert response.choices[0].message.content == "Mocked provider response"
     assert response.usage.total_tokens == 19
