@@ -17,36 +17,37 @@ class RoutingTelemetry:
     """Record and read shared provider/model performance observations."""
 
     _RECORD_SUCCESS_SCRIPT = """
-    local alpha = tonumber(ARGV[1])
-    local sample = tonumber(ARGV[2])
+    local latency_alpha = tonumber(ARGV[1])
+    local failure_alpha = tonumber(ARGV[2])
+    local sample = tonumber(ARGV[3])
     local previous_latency = tonumber(redis.call('HGET', KEYS[1], 'latency_ewma_ms') or '')
     local latency = sample
     if previous_latency then
-        latency = alpha * sample + (1 - alpha) * previous_latency
+        latency = latency_alpha * sample + (1 - latency_alpha) * previous_latency
     end
     local previous_failure = tonumber(redis.call('HGET', KEYS[1], 'failure_rate') or '')
     local failure_rate = 0
     if previous_failure then
-        failure_rate = (1 - alpha) * previous_failure
+        failure_rate = (1 - failure_alpha) * previous_failure
     end
     redis.call('HSET', KEYS[1],
         'latency_ewma_ms', tostring(latency),
         'failure_rate', tostring(failure_rate),
-        'updated_at', ARGV[3],
-        'last_success_at', ARGV[3])
+        'updated_at', ARGV[4],
+        'last_success_at', ARGV[4])
     redis.call('HINCRBY', KEYS[1], 'attempts', 1)
     redis.call('HINCRBY', KEYS[1], 'successes', 1)
     redis.call('HINCRBY', KEYS[1], 'latency_samples', 1)
-    redis.call('EXPIRE', KEYS[1], ARGV[4])
+    redis.call('EXPIRE', KEYS[1], ARGV[5])
     return 1
     """
 
     _RECORD_FAILURE_SCRIPT = """
-    local alpha = tonumber(ARGV[1])
+    local failure_alpha = tonumber(ARGV[1])
     local previous_failure = tonumber(redis.call('HGET', KEYS[1], 'failure_rate') or '')
     local failure_rate = 1
     if previous_failure then
-        failure_rate = alpha + (1 - alpha) * previous_failure
+        failure_rate = failure_alpha + (1 - failure_alpha) * previous_failure
     end
     redis.call('HSET', KEYS[1],
         'failure_rate', tostring(failure_rate),
@@ -63,16 +64,20 @@ class RoutingTelemetry:
         redis: Any | None = None,
         *,
         key_prefix: str = "llm-gateway",
-        ewma_alpha: float = 0.2,
+        latency_ewma_alpha: float = 0.2,
+        failure_ewma_alpha: float = 0.2,
         observation_ttl_seconds: int = 3600,
     ) -> None:
-        if not 0 < ewma_alpha <= 1:
-            raise ValueError("ewma_alpha must be in the interval (0, 1].")
+        if not 0 < latency_ewma_alpha <= 1:
+            raise ValueError("latency_ewma_alpha must be in the interval (0, 1].")
+        if not 0 < failure_ewma_alpha <= 1:
+            raise ValueError("failure_ewma_alpha must be in the interval (0, 1].")
         if observation_ttl_seconds < 1:
             raise ValueError("observation_ttl_seconds must be positive.")
         self._redis = redis
         self._key_prefix = key_prefix
-        self._alpha = ewma_alpha
+        self._latency_alpha = latency_ewma_alpha
+        self._failure_alpha = failure_ewma_alpha
         self._ttl = observation_ttl_seconds
         self.observation_ttl_seconds = observation_ttl_seconds
         self._lock = asyncio.Lock()
@@ -116,9 +121,9 @@ class RoutingTelemetry:
             entry["failure_rate"] = 0.0 if success else 1.0
         else:
             entry["failure_rate"] = (
-                (1 - self._alpha) * previous_rate
+                (1 - self._failure_alpha) * previous_rate
                 if success
-                else self._alpha + (1 - self._alpha) * previous_rate
+                else self._failure_alpha + (1 - self._failure_alpha) * previous_rate
             )
         entry["attempts"] = previous_attempts + 1
         if success:
@@ -129,8 +134,8 @@ class RoutingTelemetry:
                 entry["latency_ewma_ms"] = (
                     latency_ms
                     if previous_latency is None
-                    else self._alpha * latency_ms
-                    + (1 - self._alpha) * float(previous_latency)
+                    else self._latency_alpha * latency_ms
+                    + (1 - self._latency_alpha) * float(previous_latency)
                 )
             entry["last_success_at"] = now
         else:
@@ -153,7 +158,8 @@ class RoutingTelemetry:
                     self._RECORD_SUCCESS_SCRIPT,
                     1,
                     self._key(provider, model),
-                    str(self._alpha),
+                    str(self._latency_alpha),
+                    str(self._failure_alpha),
                     str(latency_ms),
                     str(now),
                     str(self._ttl),
@@ -178,7 +184,7 @@ class RoutingTelemetry:
                     self._RECORD_FAILURE_SCRIPT,
                     1,
                     self._key(provider, model),
-                    str(self._alpha),
+                    str(self._failure_alpha),
                     str(now),
                     str(self._ttl),
                 )
