@@ -47,7 +47,7 @@ def client(settings: Settings, fake_provider: FakeProvider, fake_limiter: FakeRa
         async with session_factory() as session:
             session.add(
                 ModelPricing(
-                    provider="fake",
+                    provider="openai",
                     model="test-model",
                     input_price_per_million_usd=Decimal("1.00000000"),
                     output_price_per_million_usd=Decimal("2.00000000"),
