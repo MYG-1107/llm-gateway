@@ -186,8 +186,10 @@ class ChatCompletionService:
                 started_at = time.perf_counter()
                 try:
                     with self.tracer.start_as_current_span(
-                        "llm.provider.attempt"
-                    , record_exception=False, set_status_on_exception=False) as span:
+                        "llm.provider.attempt",
+                        record_exception=False,
+                        set_status_on_exception=False,
+                    ) as span:
                         span.set_attribute("llm.provider", route.provider)
                         span.set_attribute("llm.model", route.model)
                         span.set_attribute("llm.provider.attempt", attempts)
