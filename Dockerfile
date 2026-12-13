@@ -21,6 +21,6 @@ USER 10001:10001
 EXPOSE 8000
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \
-    CMD python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health/live', timeout=3)"
+    CMD python -c "import os, urllib.request; request = urllib.request.Request('http://127.0.0.1:8000/health/live', headers={'Host': os.getenv('HEALTHCHECK_HOST', 'localhost')}); urllib.request.urlopen(request, timeout=3)"
 
 CMD ["sh", "-c", "exec uvicorn app.main:app --host 0.0.0.0 --port ${PORT:-8000}"]
