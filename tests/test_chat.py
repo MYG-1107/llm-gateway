@@ -7,6 +7,7 @@ from fastapi.testclient import TestClient
 
 from app.providers.errors import ProviderRateLimitError
 from tests.fakes import FakeProvider, FakeRateLimiter
+from tests.structured_output_support import STRUCTURED_RESPONSE_FORMAT, STRUCTURED_SCHEMA
 
 
 def test_chat_completion_returns_normalized_response(client: TestClient) -> None:
@@ -45,6 +46,32 @@ def test_gateway_applies_default_model_and_output_ceiling(
     assert fake_provider.last_request.max_tokens == 1024
 
 
+def test_chat_passes_structured_output_format_to_provider(
+    client: TestClient,
+    fake_provider: FakeProvider,
+    fake_limiter: FakeRateLimiter,
+) -> None:
+    response = client.post(
+        "/v1/chat/completions",
+        json={
+            "messages": [{"role": "user", "content": "Extract a person record."}],
+            "max_tokens": 64,
+            "response_format": STRUCTURED_RESPONSE_FORMAT,
+        },
+    )
+
+    assert response.status_code == 200
+    assert fake_provider.last_request is not None
+    assert fake_provider.last_request.response_format is not None
+    assert (
+        fake_provider.last_request.response_format.json_schema.schema_definition
+        == STRUCTURED_SCHEMA
+    )
+    assert fake_limiter.consumed
+    # The schema bytes must be included in TPM admission control.
+    assert fake_limiter.consumed[-1]["estimated_tokens"] > 64
+
+
 def test_streaming_chat_returns_openai_compatible_sse_and_settles_usage(
     client: TestClient,
     fake_provider: FakeProvider,
@@ -55,6 +82,7 @@ def test_streaming_chat_returns_openai_compatible_sse_and_settles_usage(
             "messages": [{"role": "user", "content": "Stream this"}],
             "max_tokens": 32,
             "stream": True,
+            "response_format": STRUCTURED_RESPONSE_FORMAT,
         },
     )
 
@@ -63,6 +91,11 @@ def test_streaming_chat_returns_openai_compatible_sse_and_settles_usage(
     assert response.headers["cache-control"] == "no-cache"
     assert fake_provider.last_request is not None
     assert fake_provider.last_request.stream is True
+    assert fake_provider.last_request.response_format is not None
+    assert (
+        fake_provider.last_request.response_format.json_schema.schema_definition
+        == STRUCTURED_SCHEMA
+    )
 
     data = [
         line.removeprefix("data: ")
@@ -171,6 +204,28 @@ def test_chat_requires_a_valid_team_api_key(client: TestClient) -> None:
 
     assert response.status_code == 401
     assert response.headers["www-authenticate"] == "Bearer"
+
+
+def test_chat_rejects_nonportable_strict_schema(client: TestClient) -> None:
+    response = client.post(
+        "/v1/chat/completions",
+        json={
+            "messages": [{"role": "user", "content": "Extract a record."}],
+            "response_format": {
+                "type": "json_schema",
+                "json_schema": {
+                    "name": "invalid_record",
+                    "schema": {
+                        "type": "object",
+                        "properties": {"name": {"type": "string"}},
+                        "required": ["name"],
+                    },
+                },
+            },
+        },
+    )
+
+    assert response.status_code == 422
 
 
 def test_invalid_chat_payload_is_rejected(client: TestClient) -> None:

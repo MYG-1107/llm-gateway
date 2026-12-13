@@ -26,11 +26,25 @@ from app.tenancy.context import TeamContext
 router = APIRouter(prefix="/v1", tags=["chat"])
 
 
+def estimate_response_format_bytes(payload: ChatCompletionRequest) -> int:
+    """Estimate the serialized structured-output schema included in the provider prompt."""
+    if payload.response_format is None:
+        return 0
+    serialized = json.dumps(
+        payload.response_format.model_dump(by_alias=True, exclude_none=True),
+        separators=(",", ":"),
+        ensure_ascii=False,
+    )
+    return len(serialized.encode("utf-8"))
+
+
 def estimate_reserved_tokens(payload: ChatCompletionRequest, default_max_tokens: int) -> int:
-    """Conservatively reserve UTF-8 prompt bytes plus the output token ceiling for RPM/TPM."""
-    prompt_bytes = sum(len(message.content.encode("utf-8")) for message in payload.messages)
-    message_overhead = 4 * len(payload.messages)
-    return max(1, prompt_bytes + message_overhead + (payload.max_tokens or default_max_tokens))
+    """Reserve prompt/schema bytes plus the output-token ceiling for RPM/TPM."""
+    estimated_input = estimate_input_tokens(
+        payload.messages,
+        additional_prompt_bytes=estimate_response_format_bytes(payload),
+    )
+    return estimated_input + (payload.max_tokens or default_max_tokens)
 
 
 def rate_limit_exception(decision: RateLimitDecision) -> HTTPException:
@@ -123,7 +137,10 @@ async def create_chat_completion(
         metrics.record_rate_limit_rejection()
         raise rate_limit_exception(decision)
 
-    estimated_input_tokens = estimate_input_tokens(effective_payload.messages)
+    estimated_input_tokens = estimate_input_tokens(
+        effective_payload.messages,
+        additional_prompt_bytes=estimate_response_format_bytes(effective_payload),
+    )
     try:
         route_costs = None
         if settings.routing_strategy == "lowest_cost":

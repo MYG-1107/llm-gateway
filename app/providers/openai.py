@@ -88,6 +88,12 @@ class OpenAIProvider:
         if request.max_tokens is not None:
             payload["max_tokens"] = request.max_tokens
 
+        if request.response_format is not None:
+            payload["response_format"] = request.response_format.model_dump(
+                by_alias=True,
+                exclude_none=True,
+            )
+
         try:
             completion = await client.chat.completions.create(**payload)
         except AuthenticationError as exc:
@@ -155,6 +161,12 @@ class OpenAIProvider:
             payload["temperature"] = request.temperature
         if request.max_tokens is not None:
             payload["max_tokens"] = request.max_tokens
+
+        if request.response_format is not None:
+            payload["response_format"] = request.response_format.model_dump(
+                by_alias=True,
+                exclude_none=True,
+            )
 
         stream = None
         try:

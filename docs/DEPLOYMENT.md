@@ -72,6 +72,10 @@ For streaming chat completions, configure the reverse proxy to disable response 
 for the gateway route and allow long-lived HTTP responses. Verify that idle/read timeouts exceed
 the expected provider generation time. Do not enable proxy retries for an already-started SSE
 response; the application owns provider failover before the first emitted stream event.
+Structured JSON output schemas are part of chat request bodies. The gateway includes
+their serialized size in input-token and budget estimates and applies the same request-body limit
+used for other payloads. Treat client-supplied schemas as untrusted input and keep them within the
+documented schema complexity limits.
 
 ## 3. Verify the deployment
 
@@ -98,7 +102,7 @@ healthy and the LLM Gateway Overview dashboard receives samples.
 ## 4. Release and rollback
 
 CI validates lint, migrations, tests, dependency vulnerabilities, Docker build, and Compose
-configuration for every pull request. Pushing a version tag such as `v0.9.0` builds and publishes
+configuration for every pull request. Pushing a version tag such as `v0.11.0` builds and publishes
 the container image to GitHub Container Registry.
 
 For a production release:

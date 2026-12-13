@@ -9,6 +9,7 @@ from app.config import Settings
 from app.providers.anthropic import AnthropicProvider
 from app.providers.errors import ProviderConfigurationError
 from app.schemas import ChatCompletionRequest, ChatMessage
+from tests.structured_output_support import STRUCTURED_SCHEMA, STRUCTURED_RESPONSE_FORMAT
 
 
 def test_anthropic_provider_requires_credentials() -> None:
@@ -66,6 +67,7 @@ def test_anthropic_provider_streams_text_and_final_message_usage() -> None:
             ChatMessage(role="user", content="Hello"),
         ],
         max_tokens=64,
+        response_format=STRUCTURED_RESPONSE_FORMAT,
     )
 
     async def collect():
@@ -74,6 +76,13 @@ def test_anthropic_provider_streams_text_and_final_message_usage() -> None:
     events = asyncio.run(collect())
     assert messages.payload["system"] == "Be helpful."
     assert messages.payload["max_tokens"] == 64
+    assert messages.payload["extra_body"]["output_config"]["format"] == {
+        "type": "json_schema",
+        "schema": {
+            **STRUCTURED_SCHEMA,
+            "description": "A normalized person record.",
+        },
+    }
     assert [event.content for event in events if event.content] == ["Hello ", "Claude"]
     assert events[-1].finish_reason == "end_turn"
     assert events[-1].usage is not None
@@ -115,12 +124,20 @@ def test_anthropic_provider_normalizes_message_and_usage() -> None:
             ChatMessage(role="user", content="Hello"),
         ],
         temperature=0.1,
+        response_format=STRUCTURED_RESPONSE_FORMAT,
     )
     response = asyncio.run(provider.complete(request))
 
     assert messages.received_payload["system"] == "Be concise."
     assert messages.received_payload["messages"] == [{"role": "user", "content": "Hello"}]
     assert messages.received_payload["max_tokens"] == 777
+    assert messages.received_payload["extra_body"]["output_config"]["format"] == {
+        "type": "json_schema",
+        "schema": {
+            **STRUCTURED_SCHEMA,
+            "description": "A normalized person record.",
+        },
+    }
     assert response.id == "msg-mocked"
     assert response.choices[0].message.content == "Claude test response"
     assert response.usage.total_tokens == 24

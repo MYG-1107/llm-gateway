@@ -4,14 +4,15 @@ A multi-provider LLM gateway built with FastAPI. It provides one normalized chat
 API for OpenAI, Anthropic Claude, and Ollama, with team API-key authentication, distributed
 request/token quotas, persistent usage accounting, and daily/monthly spending budgets.
 
-> **Status:** Phase 8 is implemented; Phase 9 is in review. The gateway includes provider adapters,
-> team authentication, Redis quotas, budgets, provider failover, circuit breakers, OpenTelemetry,
-> Prometheus, Grafana, production hardening, evaluation, and distributed routing telemetry.
+> **Status:** Phases 1–10 are implemented; Phase 11 is in review. The gateway includes provider
+> adapters, team authentication, Redis quotas, budgets, provider failover, circuit breakers,
+> observability, streaming, evaluation, distributed routing, and structured JSON outputs.
 
 ## Features
 
 - Shared provider interface for OpenAI, Anthropic, and Ollama.
-- Normalized FastAPI chat-completions endpoint with OpenAI-compatible Server-Sent Events (SSE) streaming.
+- Normalized chat-completions endpoint with OpenAI-compatible Server-Sent Events (SSE) streaming.
+- Provider-neutral JSON Schema output formatting for OpenAI, Anthropic, and Ollama, including streaming.
 - Persisted teams and API-key records; only SHA-256 API-key digests are stored.
 - Admin-token-protected team, key, pricing, budget, and usage-report endpoints.
 - Atomic Redis Lua token buckets for per-team request/minute and token/minute limits.
@@ -22,17 +23,22 @@ request/token quotas, persistent usage accounting, and daily/monthly spending bu
   and latency.
 - Ordered provider fallback, bounded exponential retries, and per-provider circuit breakers.
 - Configurable priority, lowest-estimated-cost, and lowest-observed-latency route ordering.
-- Redis-shared provider/model latency and transient-failure EWMAs, with TTL expiry and bounded local fallback.
-- Dataset-based evaluation with lexical quality signals, provider latency, token usage, and cost reports.
-- Evaluation CLI requires explicit live-call opt-in, active model prices, and a preflight spend ceiling.
+- Redis-shared provider/model latency and transient-failure EWMAs, with TTL expiry and bounded
+  local fallback.
+- Dataset-based evaluation with lexical quality signals, provider latency, token usage, and cost
+  reports.
+- Evaluation CLI requires explicit live-call opt-in, active model prices, and a preflight spend
+  ceiling.
 - Redis-coordinated circuit state with a single half-open recovery probe across gateway workers.
 - Admin-only provider health diagnostics and fallback-aware budget reservations.
 - OpenTelemetry request/provider spans with optional OTLP/HTTP export.
 - Authenticated Prometheus metrics for HTTP latency, provider attempts, retries, fallbacks,
   token usage, actual cost, rate/budget rejections, and circuit state.
 - Docker Compose Prometheus and Grafana services with a provisioned gateway dashboard.
-- Production host validation, strong-secret checks, request-body limits, security headers, and disabled API docs in production.
-- Non-root container, health check, one-shot migration service, private-by-default port bindings, and required deployment secrets.
+- Production host validation, strong-secret checks, request-body limits, security headers, and
+  disabled API docs in production.
+- Non-root container, health check, one-shot migration service, private-by-default port bindings,
+  and required deployment secrets.
 - Dependency auditing, Docker/Compose CI validation, tagged GHCR release workflow, and Dependabot updates.
 - Opt-in Locust load scenarios that disable chat traffic unless explicitly enabled.
 - Alembic migrations, automated tests, Ruff, and GitHub Actions.
@@ -284,6 +290,55 @@ joining partial output from different providers. Client disconnects cancel the u
 mark the usage request failed. A stream interrupted before final usage cannot be reconciled to an
 exact provider token count; the gateway releases its reservation and records the failure.
 
+### Structured JSON outputs
+
+Pass a `response_format` object with `type: "json_schema"` to request provider-native structured
+outputs. The response remains in `choices[0].message.content` as JSON text.
+
+~~~json
+{
+  "messages": [
+    {"role": "user", "content": "Extract a person's name and age from this text: Ada Lovelace, age 36."}
+  ],
+  "response_format": {
+    "type": "json_schema",
+    "json_schema": {
+      "name": "person_record",
+      "description": "A normalized person record.",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "name": {"type": "string"},
+          "age": {"type": "integer"}
+        },
+        "required": ["name", "age"],
+        "additionalProperties": false
+      }
+    }
+  },
+  "max_tokens": 128
+}
+~~~
+
+The gateway maps this common request to OpenAI's `response_format`, Anthropic's
+`output_config.format`, and Ollama's `format` field. The same setting is forwarded for streaming
+requests. Provider/model support still matters: Ollama schema adherence depends on the selected
+model and runtime, and each provider may reject schema keywords it does not support.
+
+For portable strict mode, the root schema must be an object; every object must set
+`additionalProperties: false`; and every declared property must be listed in `required`.
+Only local JSON Schema references are accepted. Schema nesting is limited to 32 levels and
+2048 nodes. These checks reduce portability surprises but do not guarantee that every possible
+JSON Schema keyword is accepted by every provider.
+
+The schema definition is included in prompt token and budget estimates before provider calls.
+Final accounting still uses provider-reported token usage. The gateway forwards the schema to
+the provider; it does not independently parse or revalidate the model's returned JSON.
+
+For provider-specific model availability and schema keyword limitations, see the official
+[OpenAI Structured Outputs guide](https://developers.openai.com/api/docs/guides/structured-outputs),
+[Anthropic structured outputs guide](https://platform.claude.com/docs/en/build-with-claude/structured-outputs),
+and [Ollama API documentation](https://github.com/ollama/ollama/blob/main/docs/api.md).
 
 
 ## Provider routing and resilience
@@ -596,12 +651,19 @@ charges.
    usage records, cost reconciliation, and daily/monthly team budgets.
 5. **Phase 5 — Routing and resilience:** primary/fallback routes, bounded retries, Redis-backed
    circuit breakers, actual-provider billing, and provider health. Implemented.
-6. **Phase 6 — Observability:** OpenTelemetry traces, Prometheus metrics, and Grafana dashboards. Implemented.
+6. **Phase 6 — Observability:** OpenTelemetry traces, Prometheus metrics, and Grafana dashboards.
+   Implemented.
 7. **Phase 7 — Verification and deployment:** resilience tests, load tests, hardening, CI/CD,
    and deployment documentation. Implemented.
-8. **Phase 8 — Evaluation and optimization:** JSONL evaluation, heuristic quality metrics, cost-aware routing, and latency-aware routing. Implemented.
-9. **Phase 9 — Distributed routing intelligence:** shared latency/failure telemetry, circuit-aware route ordering, stale-observation expiry, and admin diagnostics. Implemented.
-10. **Phase 10 — Streaming chat completions:** provider streaming for OpenAI, Anthropic, and Ollama; OpenAI-compatible SSE; usage reconciliation and stream-safe failover. In review.
+8. **Phase 8 — Evaluation and optimization:** JSONL evaluation, heuristic quality metrics,
+   cost-aware routing, and latency-aware routing. Implemented.
+9. **Phase 9 — Distributed routing intelligence:** shared latency/failure telemetry, circuit-aware
+   route ordering, stale-observation expiry, and admin diagnostics. Implemented.
+10. **Phase 10 — Streaming chat completions:** provider streaming for OpenAI, Anthropic, and
+    Ollama; OpenAI-compatible SSE; usage reconciliation and stream-safe failover. Implemented.
+11. **Phase 11 — Structured JSON outputs:** provider-neutral JSON Schema requests mapped to native
+    OpenAI, Anthropic, and Ollama structured-output APIs, including streaming and schema-aware
+    token reservations. In review.
 
 ## Security boundary
 
