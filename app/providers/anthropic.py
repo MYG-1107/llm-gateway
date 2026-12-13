@@ -93,6 +93,7 @@ class AnthropicProvider:
         if request.temperature is not None:
             payload["temperature"] = request.temperature
 
+        anthropic_options: dict[str, Any] = {}
         if request.response_format is not None:
             output_schema = dict(request.response_format.json_schema.schema_definition)
             if request.response_format.json_schema.description:
@@ -100,15 +101,17 @@ class AnthropicProvider:
                     "description",
                     request.response_format.json_schema.description,
                 )
-            payload["output_config"] = {
-                "format": {
-                    "type": "json_schema",
-                    "schema": output_schema,
+            anthropic_options["extra_body"] = {
+                "output_config": {
+                    "format": {
+                        "type": "json_schema",
+                        "schema": output_schema,
+                    }
                 }
             }
 
         try:
-            message = await client.messages.create(**payload)
+            message = await client.messages.create(**payload, **anthropic_options)
         except AuthenticationError as exc:
             logger.warning("Anthropic authentication failed")
             raise ProviderConfigurationError() from exc
@@ -183,6 +186,7 @@ class AnthropicProvider:
         if request.temperature is not None:
             payload["temperature"] = request.temperature
 
+        anthropic_options: dict[str, Any] = {}
         if request.response_format is not None:
             output_schema = dict(request.response_format.json_schema.schema_definition)
             if request.response_format.json_schema.description:
@@ -190,15 +194,17 @@ class AnthropicProvider:
                     "description",
                     request.response_format.json_schema.description,
                 )
-            payload["output_config"] = {
-                "format": {
-                    "type": "json_schema",
-                    "schema": output_schema,
+            anthropic_options["extra_body"] = {
+                "output_config": {
+                    "format": {
+                        "type": "json_schema",
+                        "schema": output_schema,
+                    }
                 }
             }
 
         try:
-            async with client.messages.stream(**payload) as message_stream:
+            async with client.messages.stream(**payload, **anthropic_options) as message_stream:
                 async for text in message_stream.text_stream:
                     if text:
                         yield ProviderStreamChunk(content=text)
