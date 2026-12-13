@@ -108,6 +108,10 @@ class RoutingTelemetry:
         now: float,
     ) -> None:
         identity = self._identity(provider, model)
+        existing = self._memory.get(identity)
+        if existing is not None and now - float(existing.get("updated_at", 0)) > self._ttl:
+            self._memory.pop(identity, None)
+
         if identity not in self._memory and len(self._memory) >= 2048:
             expired = [
                 key
