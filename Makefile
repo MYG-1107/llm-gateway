@@ -1,4 +1,4 @@
-.PHONY: install test lint run
+.PHONY: install test lint run migrate migration
 
 install:
 	python -m pip install -e ".[dev]"
@@ -11,3 +11,9 @@ lint:
 
 run:
 	uvicorn app.main:app --reload
+
+migrate:
+	alembic upgrade head
+
+migration:
+	alembic revision --autogenerate -m "$(message)"
