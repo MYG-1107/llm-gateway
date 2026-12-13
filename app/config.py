@@ -58,7 +58,6 @@ class Settings(BaseSettings):
     redis_key_prefix: str = "llm-gateway"
     admin_api_token: SecretStr | None = None
 
-
     @model_validator(mode="after")
     def validate_production_security(self) -> "Settings":
         """Require explicit host and strong secret configuration in production."""
@@ -82,7 +81,8 @@ class Settings(BaseSettings):
                     ("replace-", "change-", "example-", "your-")
                 ):
                     raise ValueError(
-                        "METRICS_BEARER_TOKEN must be a non-placeholder secret of at least 32 characters."
+                        "METRICS_BEARER_TOKEN must be a non-placeholder secret "
+                        "of at least 32 characters."
                     )
         return self
 
