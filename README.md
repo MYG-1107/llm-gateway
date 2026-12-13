@@ -335,6 +335,11 @@ The schema definition is included in prompt token and budget estimates before pr
 Final accounting still uses provider-reported token usage. The gateway forwards the schema to
 the provider; it does not independently parse or revalidate the model's returned JSON.
 
+For provider-specific model availability and schema keyword limitations, see the official
+[OpenAI Structured Outputs guide](https://developers.openai.com/api/docs/guides/structured-outputs),
+[Anthropic structured outputs guide](https://platform.claude.com/docs/en/build-with-claude/structured-outputs),
+and [Ollama API documentation](https://github.com/ollama/ollama/blob/main/docs/api.md).
+
 
 ## Provider routing and resilience
 
