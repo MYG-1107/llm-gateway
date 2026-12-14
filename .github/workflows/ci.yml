@@ -65,6 +65,12 @@ jobs:
       - name: Run tests
         run: python -m pytest --cov=app --cov-report=term-missing
 
+      - name: Validate Prometheus configuration and SLO rules
+        if: matrix.python-version == '3.13'
+        run: |
+          docker run --rm -v "$PWD/deploy/observability:/etc/prometheus:ro" --entrypoint /bin/promtool prom/prometheus:v3.5.0 check config /etc/prometheus/prometheus.yml
+          docker run --rm -v "$PWD/deploy/observability:/etc/prometheus:ro" --entrypoint /bin/promtool prom/prometheus:v3.5.0 check rules /etc/prometheus/alerts/llm-gateway-slo.yml
+
       - name: Build production container
         if: matrix.python-version == '3.13'
         run: docker build --tag llm-gateway:ci .

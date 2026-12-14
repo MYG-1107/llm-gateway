@@ -1,0 +1,125 @@
+groups:
+  - name: llm-gateway-slo-recording
+    interval: 30s
+    rules:
+      - record: llm_gateway:sli_http_error_ratio:rate5m
+        expr: |
+          sum(rate(llm_gateway_http_requests_total{status_code=~"5..",route!~"/health/.*"}[5m]))
+          /
+          clamp_min(sum(rate(llm_gateway_http_requests_total{route!~"/health/.*"}[5m])), 0.000000001)
+          and
+          sum(rate(llm_gateway_http_requests_total{route!~"/health/.*"}[5m])) > 0
+      - record: llm_gateway:sli_http_error_ratio:rate1h
+        expr: |
+          sum(rate(llm_gateway_http_requests_total{status_code=~"5..",route!~"/health/.*"}[1h]))
+          /
+          clamp_min(sum(rate(llm_gateway_http_requests_total{route!~"/health/.*"}[1h])), 0.000000001)
+          and
+          sum(rate(llm_gateway_http_requests_total{route!~"/health/.*"}[1h])) > 0
+      - record: llm_gateway:sli_http_success_ratio:rate5m
+        expr: 1 - llm_gateway:sli_http_error_ratio:rate5m
+      - record: llm_gateway:sli_http_error_budget_burn:rate5m
+        expr: llm_gateway:sli_http_error_ratio:rate5m / 0.001
+      - record: llm_gateway:sli_http_error_budget_burn:rate1h
+        expr: llm_gateway:sli_http_error_ratio:rate1h / 0.001
+      - record: llm_gateway:sli_chat_completion_latency_p95_seconds:rate5m
+        expr: |
+          histogram_quantile(
+            0.95,
+            sum by (le) (
+              rate(llm_gateway_http_request_duration_seconds_bucket{route="/v1/chat/completions"}[5m])
+            )
+          )
+      - record: llm_gateway:sli_provider_failure_ratio:rate5m
+        expr: |
+          sum by (provider) (rate(llm_gateway_provider_failures_total[5m]))
+          /
+          clamp_min(sum by (provider) (rate(llm_gateway_provider_attempts_total[5m])), 0.000000001)
+          and
+          sum by (provider) (rate(llm_gateway_provider_attempts_total[5m])) > 0
+
+  - name: llm-gateway-alerts
+    rules:
+      - alert: GatewayScrapeTargetDown
+        expr: up{job="llm-gateway"} == 0
+        for: 2m
+        labels:
+          severity: critical
+          service: llm-gateway
+        annotations:
+          summary: "Prometheus cannot scrape the LLM Gateway"
+          description: "The configured gateway metrics target has been unavailable for at least two minutes."
+          runbook_url: "https://github.com/MYG-1107/llm-gateway/blob/main/docs/DEPLOYMENT.md#7-incident-checks"
+
+
+      - alert: GatewayScrapeTargetMissing
+        expr: absent(up{job="llm-gateway"})
+        for: 2m
+        labels:
+          severity: critical
+          service: llm-gateway
+        annotations:
+          summary: "The LLM Gateway scrape target is missing from Prometheus"
+          description: "Prometheus has no active target series for the configured LLM Gateway job."
+          runbook_url: "https://github.com/MYG-1107/llm-gateway/blob/main/docs/DEPLOYMENT.md#7-incident-checks"
+
+      - alert: GatewayFastErrorBudgetBurn
+        expr: |
+          llm_gateway:sli_http_error_budget_burn:rate5m > 14.4
+          and
+          llm_gateway:sli_http_error_budget_burn:rate1h > 14.4
+        for: 2m
+        labels:
+          severity: critical
+          service: llm-gateway
+        annotations:
+          summary: "LLM Gateway is rapidly consuming its availability error budget"
+          description: "The 99.9% availability SLO is burning faster than 14.4x across short and long windows."
+          runbook_url: "https://github.com/MYG-1107/llm-gateway/blob/main/docs/DEPLOYMENT.md#7-incident-checks"
+
+      - alert: GatewaySlowErrorBudgetBurn
+        expr: llm_gateway:sli_http_error_budget_burn:rate1h > 6
+        for: 1h
+        labels:
+          severity: warning
+          service: llm-gateway
+        annotations:
+          summary: "LLM Gateway availability error budget is burning persistently"
+          description: "The 99.9% availability SLO has exceeded a 6x error-budget burn rate for one hour."
+          runbook_url: "https://github.com/MYG-1107/llm-gateway/blob/main/docs/DEPLOYMENT.md#7-incident-checks"
+
+      - alert: GatewayChatCompletionLatencyP95High
+        expr: llm_gateway:sli_chat_completion_latency_p95_seconds:rate5m > 10
+        for: 10m
+        labels:
+          severity: warning
+          service: llm-gateway
+        annotations:
+          summary: "Chat completion P95 latency is above its starter objective"
+          description: "The rolling five-minute P95 duration for chat completions has exceeded 10 seconds for ten minutes."
+          runbook_url: "https://github.com/MYG-1107/llm-gateway/blob/main/docs/DEPLOYMENT.md#7-incident-checks"
+
+      - alert: GatewayProviderFailureRatioHigh
+        expr: |
+          llm_gateway:sli_provider_failure_ratio:rate5m > 0.25
+          and
+          sum by (provider) (rate(llm_gateway_provider_attempts_total[5m])) > 0.1
+        for: 10m
+        labels:
+          severity: warning
+          service: llm-gateway
+        annotations:
+          summary: "An upstream model provider is failing frequently"
+          description: "More than 25% of attempts for a provider have failed over the rolling five-minute window."
+          runbook_url: "https://github.com/MYG-1107/llm-gateway/blob/main/docs/DEPLOYMENT.md#7-incident-checks"
+
+      - alert: GatewayProviderCircuitOpen
+        expr: llm_gateway_provider_circuit_state{state="open"} == 1
+        for: 2m
+        labels:
+          severity: warning
+          service: llm-gateway
+        annotations:
+          summary: "A model provider circuit breaker remains open"
+          description: "A provider circuit has remained open for two minutes; inspect provider health and fallback capacity."
+          runbook_url: "https://github.com/MYG-1107/llm-gateway/blob/main/docs/DEPLOYMENT.md#7-incident-checks"
