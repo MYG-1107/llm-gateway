@@ -4,7 +4,7 @@ A multi-provider LLM gateway built with FastAPI. It provides one normalized chat
 API for OpenAI, Anthropic Claude, and Ollama, with team API-key authentication, distributed
 request/token quotas, persistent usage accounting, and daily/monthly spending budgets.
 
-> **Status:** Phases 1–16 are implemented; Phase 17 adds enterprise API-key governance. The gateway includes
+> **Status:** Phases 1–17 are implemented; Phase 18 adds security verification, regression coverage, and threat-model documentation. The gateway includes
 > provider adapters, team authentication, Redis quotas, budgets, provider failover, circuit breakers,
 > observability, streaming, evaluation, distributed routing, structured JSON outputs, and
 > provider-neutral tool calling.
