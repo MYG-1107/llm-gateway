@@ -4,7 +4,7 @@ A multi-provider LLM gateway built with FastAPI. It provides one normalized chat
 API for OpenAI, Anthropic Claude, and Ollama, with team API-key authentication, distributed
 request/token quotas, persistent usage accounting, and daily/monthly spending budgets.
 
-> **Status:** Phases 1–14 are implemented; Phase 15 adds team-level provider governance. The gateway includes
+> **Status:** Phases 1–15 are implemented; Phase 16 adds model limits and team usage governance. The gateway includes
 > provider adapters, team authentication, Redis quotas, budgets, provider failover, circuit breakers,
 > observability, streaming, evaluation, distributed routing, structured JSON outputs, and
 > provider-neutral tool calling.
@@ -18,6 +18,7 @@ request/token quotas, persistent usage accounting, and daily/monthly spending bu
 - Team-scoped idempotency for non-streaming chat completions, with payload conflict detection, replayed successful responses, and bounded response retention.
 - Exact provider-neutral response caching in Redis, with team isolation, configurable TTL and entry-size limits, explicit opt-out, zero-cost cache-hit accounting, and fail-open behavior when Redis caching is unavailable.
 - Per-team provider and model allowlists, managed through authenticated admin endpoints and enforced across primary and fallback routes before inference.
+- Operator-managed per-model context/token ceilings and feature capabilities, combined with team-specific token ceilings and streaming/tool/structured-output/cache permissions.
 - Tool definitions and tool-call history are included in request quota and budget estimates; the gateway never executes caller-provided functions.
 - Persisted teams and API-key records; only SHA-256 API-key digests are stored.
 - Admin-token-protected team, key, pricing, budget, and usage-report endpoints.
@@ -563,6 +564,42 @@ curl -X PATCH http://localhost:8000/admin/v1/teams/TEAM_ID/provider-policy \
   -d '{"allowed_providers":["openai"],"allowed_models":["gpt-4o-mini"]}'
 ~~~
 
+### Model policies and team usage restrictions
+
+Operators can manage an explicit policy for a provider/model with
+`PUT /admin/v1/model-policies`. Policies can enable/disable a model, set prompt, completion,
+and combined context token ceilings, and declare support for streaming, tool calling, and
+structured outputs. Use `GET /admin/v1/model-policies` to review configured policies.
+Models without an explicit policy retain the gateway's existing provider behaviour.
+
+Example model policy:
+
+~~~bash
+curl -X PUT http://localhost:8000/admin/v1/model-policies \
+  -H "X-Admin-Token: $ADMIN_API_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"provider":"openai","model":"gpt-4o-mini","is_enabled":true,"max_context_tokens":128000,"max_prompt_tokens":120000,"max_completion_tokens":8192,"supports_streaming":true,"supports_tool_calling":true,"supports_structured_outputs":true}'
+~~~
+
+Per-team restrictions are managed with `PATCH /admin/v1/teams/{team_id}/usage-policy`.
+The `max_prompt_tokens`, `max_completion_tokens`, and `max_context_tokens` values can be
+cleared with `null`. Feature switches control `allow_streaming`, `allow_tool_calling`,
+`allow_structured_outputs`, and `allow_response_cache`. New teams default to allowing these
+features and have no additional token ceilings unless configured.
+
+~~~bash
+curl -X PATCH http://localhost:8000/admin/v1/teams/TEAM_ID/usage-policy \
+  -H "X-Admin-Token: $ADMIN_API_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"max_prompt_tokens":16000,"max_completion_tokens":2048,"max_context_tokens":18000,"allow_streaming":false,"allow_tool_calling":true,"allow_structured_outputs":true,"allow_response_cache":false}'
+~~~
+
+Token ceilings are admission safeguards: prompt usage is estimated from the normalized request
+and gateway metadata before provider invocation. The estimate is not an exact provider tokenizer;
+settled usage reporting continues to use provider-reported token counts. Incompatible fallback
+models are filtered before routing, and a request is rejected before inference when no permitted
+model can satisfy the limits and requested features.
+
 ### Route optimization
 
 Set ROUTING_STRATEGY to one of the following values:
@@ -852,7 +889,9 @@ charges.
     Redis TTL cache, opt-out controls, zero-cost usage accounting, cache metrics, and fail-open
     inference behavior. Implemented.
 15. **Phase 15 — Advanced provider governance:** per-team provider/model allowlists, admin policy
-    management, and enforcement across primary and fallback route candidates. In review.
+    management, and enforcement across primary and fallback route candidates. Implemented.
+16. **Phase 16 — Model limits and team usage governance:** provider/model capability policies,
+    prompt/completion/context ceilings, and team-level feature permissions. In review.
 
 ## Security boundary
 
