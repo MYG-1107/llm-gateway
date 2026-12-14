@@ -722,7 +722,10 @@ below 10 seconds. These are starting operational targets, not a service guarante
 against observed traffic, provider behavior, and the deployment's customer commitments.
 
 Prometheus records short- and long-window error ratios, error-budget burn, chat-completion
-P95 latency, and per-provider failure ratios. Alerts cover scrape-target loss, sustained
+P95 latency, and per-provider failure ratios. Health-check routes are excluded from the
+availability SLI, which has no value when there is no qualifying traffic. Chat-completion duration
+includes the full lifetime of streamed responses, so calibrate the latency threshold against expected
+response sizes. Alerts cover scrape-target loss, sustained
 error-budget burn, elevated chat latency, provider failures, and open provider circuits.
 Prometheus evaluates and displays alert state; the Compose stack does not configure an
 Alertmanager notification receiver. Configure and test an Alertmanager route for the team's

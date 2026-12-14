@@ -112,8 +112,16 @@ def test_prometheus_slo_rules_are_mounted_and_configured() -> None:
         "llm_gateway:sli_chat_completion_latency_p95_seconds:rate5m",
         "llm_gateway:sli_provider_failure_ratio:rate5m",
     } <= {rule["record"] for rule in recording}
+    error_ratio_rule = next(
+        rule for rule in recording
+        if rule["record"] == "llm_gateway:sli_http_error_ratio:rate5m"
+    )
+    assert 'route!~"/health/.*"' in error_ratio_rule["expr"]
+    assert "and" in error_ratio_rule["expr"]
+
     assert {
         "GatewayScrapeTargetDown",
+        "GatewayScrapeTargetMissing",
         "GatewayFastErrorBudgetBurn",
         "GatewaySlowErrorBudgetBurn",
         "GatewayChatCompletionLatencyP95High",

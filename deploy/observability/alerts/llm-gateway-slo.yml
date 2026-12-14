@@ -4,14 +4,18 @@ groups:
     rules:
       - record: llm_gateway:sli_http_error_ratio:rate5m
         expr: |
-          sum(rate(llm_gateway_http_requests_total{status_code=~"5.."}[5m]))
+          sum(rate(llm_gateway_http_requests_total{status_code=~"5..",route!~"/health/.*"}[5m]))
           /
-          clamp_min(sum(rate(llm_gateway_http_requests_total[5m])), 0.000000001)
+          clamp_min(sum(rate(llm_gateway_http_requests_total{route!~"/health/.*"}[5m])), 0.000000001)
+          and
+          sum(rate(llm_gateway_http_requests_total{route!~"/health/.*"}[5m])) > 0
       - record: llm_gateway:sli_http_error_ratio:rate1h
         expr: |
-          sum(rate(llm_gateway_http_requests_total{status_code=~"5.."}[1h]))
+          sum(rate(llm_gateway_http_requests_total{status_code=~"5..",route!~"/health/.*"}[1h]))
           /
-          clamp_min(sum(rate(llm_gateway_http_requests_total[1h])), 0.000000001)
+          clamp_min(sum(rate(llm_gateway_http_requests_total{route!~"/health/.*"}[1h])), 0.000000001)
+          and
+          sum(rate(llm_gateway_http_requests_total{route!~"/health/.*"}[1h])) > 0
       - record: llm_gateway:sli_http_success_ratio:rate5m
         expr: 1 - llm_gateway:sli_http_error_ratio:rate5m
       - record: llm_gateway:sli_http_error_budget_burn:rate5m
@@ -31,6 +35,8 @@ groups:
           sum by (provider) (rate(llm_gateway_provider_failures_total[5m]))
           /
           clamp_min(sum by (provider) (rate(llm_gateway_provider_attempts_total[5m])), 0.000000001)
+          and
+          sum by (provider) (rate(llm_gateway_provider_attempts_total[5m])) > 0
 
   - name: llm-gateway-alerts
     rules:
@@ -43,6 +49,18 @@ groups:
         annotations:
           summary: "Prometheus cannot scrape the LLM Gateway"
           description: "The configured gateway metrics target has been unavailable for at least two minutes."
+          runbook_url: "https://github.com/MYG-1107/llm-gateway/blob/main/docs/DEPLOYMENT.md#7-incident-checks"
+
+
+      - alert: GatewayScrapeTargetMissing
+        expr: absent(up{job="llm-gateway"})
+        for: 2m
+        labels:
+          severity: critical
+          service: llm-gateway
+        annotations:
+          summary: "The LLM Gateway scrape target is missing from Prometheus"
+          description: "Prometheus has no active target series for the configured LLM Gateway job."
           runbook_url: "https://github.com/MYG-1107/llm-gateway/blob/main/docs/DEPLOYMENT.md#7-incident-checks"
 
       - alert: GatewayFastErrorBudgetBurn

@@ -109,8 +109,10 @@ These are example operational targets and must be adjusted to the service's meas
 and agreed customer commitments.
 
 The Grafana dashboard includes availability, error-budget burn, chat P95 latency, and provider
-failure-ratio panels. In Prometheus, inspect Status > Rules and Alerts to confirm rule groups
-are loaded and evaluate as expected. The Compose configuration does not include an Alertmanager
+failure-ratio panels. Health-check routes are excluded from the request availability SLI, and the
+SLI shows no value when there is no qualifying traffic. Chat-completion duration includes the full
+lifetime of streamed responses, so calibrate the latency target against expected generation sizes.
+In Prometheus, inspect Status > Rules and Alerts to confirm rule groups are loaded and evaluate as expected. The Compose configuration does not include an Alertmanager
 receiver. Configure an Alertmanager deployment and a tested notification route (email, chat, or
 paging) before treating Prometheus alert states as delivered incident notifications.
 
