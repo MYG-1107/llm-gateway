@@ -96,6 +96,9 @@ class FakeRateLimiter:
         requests_per_minute: int,
         tokens_per_minute: int,
         estimated_tokens: int,
+        api_key_id: str | None = None,
+        api_key_requests_per_minute: int | None = None,
+        api_key_tokens_per_minute: int | None = None,
     ) -> RateLimitDecision:
         self.consumed.append(
             {
@@ -103,6 +106,9 @@ class FakeRateLimiter:
                 "requests_per_minute": requests_per_minute,
                 "tokens_per_minute": tokens_per_minute,
                 "estimated_tokens": estimated_tokens,
+                "api_key_id": api_key_id,
+                "api_key_requests_per_minute": api_key_requests_per_minute,
+                "api_key_tokens_per_minute": api_key_tokens_per_minute,
             }
         )
         return RateLimitDecision(
@@ -117,12 +123,16 @@ class FakeRateLimiter:
         team_id: str,
         tokens: int,
         tokens_per_minute: int,
+        api_key_id: str | None = None,
+        api_key_tokens_per_minute: int | None = None,
     ) -> None:
         self.refunds.append(
             {
                 "team_id": team_id,
                 "tokens": tokens,
                 "tokens_per_minute": tokens_per_minute,
+                "api_key_id": api_key_id,
+                "api_key_tokens_per_minute": api_key_tokens_per_minute,
             }
         )
 
