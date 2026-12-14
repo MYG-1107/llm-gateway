@@ -28,6 +28,12 @@ class TeamProviderPolicyViolation(BillingError):
     )
 
 
+class TeamUsagePolicyViolation(BillingError):
+    status_code = 403
+    error_code = "team_usage_policy_violation"
+    public_message = "The team's updated usage or feature policy no longer permits this request."
+
+
 class ModelPolicyViolation(BillingError):
     status_code = 403
     error_code = "model_policy_violation"

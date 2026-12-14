@@ -17,6 +17,7 @@ from app.billing.errors import (
     ModelPricingNotConfigured,
     ModelPolicyViolation,
     TeamBudgetExceeded,
+    TeamUsagePolicyViolation,
     TeamProviderPolicyViolation,
 )
 from app.billing.models import BudgetWindow, ModelPolicy, ModelPricing, UsageRecord
@@ -245,12 +246,33 @@ class UsageBillingService:
         request_fingerprint: str,
         requires_tool_calling: bool = False,
         requires_structured_outputs: bool = False,
+        requires_streaming: bool = False,
+        estimated_input_tokens: int | None = None,
+        max_output_tokens: int | None = None,
     ) -> ChatCompletionResponse | None:
         """Check a key before rate limiting; successful duplicates replay without spend."""
         now = datetime.now(timezone.utc)
         team = await session.scalar(
             select(Team).where(Team.id == team_id).with_for_update()
         )
+        if team is None or not team.is_active:
+            raise TeamUsagePolicyViolation()
+        if (
+            (estimated_input_tokens is not None and team.max_prompt_tokens is not None
+             and estimated_input_tokens > team.max_prompt_tokens)
+            or (max_output_tokens is not None and team.max_completion_tokens is not None
+                and max_output_tokens > team.max_completion_tokens)
+            or (
+                estimated_input_tokens is not None
+                and max_output_tokens is not None
+                and team.max_context_tokens is not None
+                and estimated_input_tokens + max_output_tokens > team.max_context_tokens
+            )
+            or (requires_streaming and not team.allow_streaming)
+            or (requires_tool_calling and not team.allow_tool_calling)
+            or (requires_structured_outputs and not team.allow_structured_outputs)
+        ):
+            raise TeamUsagePolicyViolation()
         try:
             await self._release_expired_reservations(
                 session,
@@ -310,6 +332,20 @@ class UsageBillingService:
         )
         if team is None or not team.is_active:
             raise TeamBudgetExceeded("The team is unavailable for billing.")
+        if (
+            (team.max_prompt_tokens is not None
+             and estimated_input_tokens > team.max_prompt_tokens)
+            or (team.max_completion_tokens is not None
+                and max_output_tokens > team.max_completion_tokens)
+            or (
+                team.max_context_tokens is not None
+                and estimated_input_tokens + max_output_tokens > team.max_context_tokens
+            )
+            or (requires_streaming and not team.allow_streaming)
+            or (requires_tool_calling and not team.allow_tool_calling)
+            or (requires_structured_outputs and not team.allow_structured_outputs)
+        ):
+            raise TeamUsagePolicyViolation()
 
         await self._release_expired_reservations(
             session,

@@ -311,6 +311,9 @@ async def create_chat_completion(
             request_fingerprint=request_fingerprint,
             requires_tool_calling=requires_tool_calling,
             requires_structured_outputs=requires_structured_outputs,
+            requires_streaming=effective_payload.stream,
+            estimated_input_tokens=estimated_input_tokens,
+            max_output_tokens=requested_completion_tokens,
         )
         if replay is not None:
             response.headers["Idempotency-Replayed"] = "true"
