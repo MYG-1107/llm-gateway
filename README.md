@@ -927,7 +927,9 @@ charges.
 16. **Phase 16 — Model limits and team usage governance:** provider/model capability policies,
     prompt/completion/context ceilings, and team-level feature permissions. Implemented.
 17. **Phase 17 — Enterprise API-key governance:** scoped capabilities, key-level request/token quotas,
-    rotation/expiry lifecycle, and administrative audit history. In review.
+    rotation/expiry lifecycle, and administrative audit history. Implemented.
+18. **Phase 18 — Security verification and hardening:** regression tests for key scopes, token quotas,
+    quota refunds, credential-safe audit output, and a documented threat model. In progress.
 
 ## Security boundary
 
