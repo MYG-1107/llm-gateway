@@ -78,3 +78,45 @@ def test_ci_tests_python_311_and_313_and_smoke_tests_313_container() -> None:
     assert docker_smoke["if"] == "matrix.python-version == '3.13'"
     assert "sys.version_info[:2] == (3, 13)" in docker_smoke["run"]
     assert "import app.main" in docker_smoke["run"]
+
+
+
+def test_prometheus_slo_rules_are_mounted_and_configured() -> None:
+    compose = yaml.safe_load((ROOT / "docker-compose.yml").read_text(encoding="utf-8"))
+    prometheus_service = compose["services"]["prometheus"]
+    assert (
+        "./deploy/observability/alerts:/etc/prometheus/alerts:ro"
+        in prometheus_service["volumes"]
+    )
+
+    config = yaml.safe_load(
+        (ROOT / "deploy/observability/prometheus.yml").read_text(encoding="utf-8")
+    )
+    assert config["rule_files"] == [
+        "/etc/prometheus/alerts/llm-gateway-slo.yml"
+    ]
+
+    rules = yaml.safe_load(
+        (
+            ROOT
+            / "deploy/observability/alerts/llm-gateway-slo.yml"
+        ).read_text(encoding="utf-8")
+    )
+    groups = {group["name"]: group["rules"] for group in rules["groups"]}
+    recording = groups["llm-gateway-slo-recording"]
+    alerts = groups["llm-gateway-alerts"]
+    assert {
+        "llm_gateway:sli_http_error_ratio:rate5m",
+        "llm_gateway:sli_http_success_ratio:rate5m",
+        "llm_gateway:sli_http_error_budget_burn:rate5m",
+        "llm_gateway:sli_chat_completion_latency_p95_seconds:rate5m",
+        "llm_gateway:sli_provider_failure_ratio:rate5m",
+    } <= {rule["record"] for rule in recording}
+    assert {
+        "GatewayScrapeTargetDown",
+        "GatewayFastErrorBudgetBurn",
+        "GatewaySlowErrorBudgetBurn",
+        "GatewayChatCompletionLatencyP95High",
+        "GatewayProviderFailureRatioHigh",
+        "GatewayProviderCircuitOpen",
+    } <= {rule["alert"] for rule in alerts}

@@ -4,7 +4,7 @@ A multi-provider LLM gateway built with FastAPI. It provides one normalized chat
 API for OpenAI, Anthropic Claude, and Ollama, with team API-key authentication, distributed
 request/token quotas, persistent usage accounting, and daily/monthly spending budgets.
 
-> **Status:** Phases 1–17 are implemented; Phase 18 adds security verification, regression coverage, and threat-model documentation. The gateway includes
+> **Status:** Phases 1–18 are implemented; Phase 19 adds service-level objectives, Prometheus alerting, and operational dashboards. The gateway includes
 > provider adapters, team authentication, Redis quotas, budgets, provider failover, circuit breakers,
 > observability, streaming, evaluation, distributed routing, structured JSON outputs, and
 > provider-neutral tool calling.
@@ -712,6 +712,21 @@ curl http://localhost:8000/metrics \
 The Compose Prometheus service scrapes the gateway using the same token and Grafana is
 provisioned with the LLM Gateway Overview dashboard. Prometheus and Grafana ports are bound to
 127.0.0.1 by default; keep them private or add an authenticated reverse proxy before remote use.
+### Service-level objectives and alerting
+
+The Compose Prometheus service loads starter SLO recording rules and alert rules from
+deploy/observability/alerts/llm-gateway-slo.yml. The initial availability objective is 99.9%,
+measured as HTTP requests that do not return 5xx responses; expected 4xx client responses are
+not counted as availability failures. The chat-completion latency objective is a rolling P95
+below 10 seconds. These are starting operational targets, not a service guarantee: tune them
+against observed traffic, provider behavior, and the deployment's customer commitments.
+
+Prometheus records short- and long-window error ratios, error-budget burn, chat-completion
+P95 latency, and per-provider failure ratios. Alerts cover scrape-target loss, sustained
+error-budget burn, elevated chat latency, provider failures, and open provider circuits.
+Prometheus evaluates and displays alert state; the Compose stack does not configure an
+Alertmanager notification receiver. Configure and test an Alertmanager route for the team's
+chosen email, chat, or paging destination before relying on notifications.
 
 
 ## Verification and deployment
@@ -929,7 +944,9 @@ charges.
 17. **Phase 17 — Enterprise API-key governance:** scoped capabilities, key-level request/token quotas,
     rotation/expiry lifecycle, and administrative audit history. Implemented.
 18. **Phase 18 — Security verification and hardening:** regression tests for key scopes, token quotas,
-    quota refunds, credential-safe audit output, and a documented threat model. In progress.
+    quota refunds, credential-safe audit output, and a documented threat model. Implemented.
+19. **Phase 19 — Advanced observability and SLOs:** Prometheus SLI/SLO recording rules, error-budget
+    burn-rate and provider alerts, Grafana SLO panels, and operational guidance. In progress.
 
 ## Security boundary
 

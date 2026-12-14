@@ -73,6 +73,7 @@ services:
       METRICS_BEARER_TOKEN: ${METRICS_BEARER_TOKEN:-${ADMIN_API_TOKEN}}
     volumes:
       - ./deploy/observability/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./deploy/observability/alerts:/etc/prometheus/alerts:ro
       - prometheus_data:/prometheus
     ports:
       - "127.0.0.1:9090:9090"

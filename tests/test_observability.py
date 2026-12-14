@@ -123,3 +123,7 @@ def test_grafana_dashboard_json_is_valid_and_contains_core_panels() -> None:
     assert "HTTP Latency P95" in titles
     assert "Provider Fallbacks / Second" in titles
     assert "Actual Cost / Hour (USD)" in titles
+    assert "HTTP Availability SLI (5m)" in titles
+    assert "Availability Error-Budget Burn (5m)" in titles
+    assert "Chat Completion Latency P95 (5m)" in titles
+    assert "Provider Failure Ratio (5m)" in titles

@@ -99,6 +99,22 @@ curl --fail http://127.0.0.1:8000/metrics \
 Open Grafana through a private tunnel or local host access. Confirm the Prometheus data source is
 healthy and the LLM Gateway Overview dashboard receives samples.
 
+### SLOs and alert evaluation
+
+Prometheus loads the SLI/SLO recording rules and gateway alert rules from
+deploy/observability/alerts/llm-gateway-slo.yml. The initial availability SLO is 99.9% of
+recorded HTTP requests without a 5xx response; 4xx responses are treated as expected client
+outcomes. The initial chat-completion latency objective is a rolling P95 below 10 seconds.
+These are example operational targets and must be adjusted to the service's measured baseline
+and agreed customer commitments.
+
+The Grafana dashboard includes availability, error-budget burn, chat P95 latency, and provider
+failure-ratio panels. In Prometheus, inspect Status > Rules and Alerts to confirm rule groups
+are loaded and evaluate as expected. The Compose configuration does not include an Alertmanager
+receiver. Configure an Alertmanager deployment and a tested notification route (email, chat, or
+paging) before treating Prometheus alert states as delivered incident notifications.
+
+
 ## 4. Release and rollback
 
 CI validates lint, migrations, tests, dependency vulnerabilities, Docker build, and Compose
