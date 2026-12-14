@@ -92,7 +92,11 @@ def _normalized_tool_calls(calls: Any) -> list[MessageToolCall] | None:
         return None
     normalized: list[MessageToolCall] = []
     for item in calls:
-        function = item.get("function") if isinstance(item, dict) else getattr(item, "function", None)
+        function = (
+            item.get("function")
+            if isinstance(item, dict)
+            else getattr(item, "function", None)
+        )
         if isinstance(function, dict):
             name = function.get("name")
             arguments = function.get("arguments", {})
@@ -295,7 +299,9 @@ class OllamaProvider:
                             content=content or None,
                             tool_calls=tool_calls or None,
                             finish_reason=(
-                                "tool_calls" if has_tool_calls else data.get("done_reason") or "stop"
+                                "tool_calls"
+                                if has_tool_calls
+                                else data.get("done_reason") or "stop"
                             ) if done else None,
                             usage=usage,
                             response_id=None,

@@ -134,7 +134,10 @@ def _anthropic_tool_options(request: ChatCompletionRequest) -> dict[str, Any]:
     return options
 
 
-def _normalize_stop_reason(reason: str | None, tool_calls: list[MessageToolCall] | None) -> str | None:
+def _normalize_stop_reason(
+    reason: str | None,
+    tool_calls: list[MessageToolCall] | None,
+) -> str | None:
     if tool_calls or reason == "tool_use":
         return "tool_calls"
     return {
