@@ -38,6 +38,7 @@ class UsageRecordResponse(BaseModel):
     provider: str
     model: str
     status: str
+    cache_hit: bool
     prompt_tokens: int
     completion_tokens: int
     total_tokens: int

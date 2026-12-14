@@ -46,6 +46,9 @@ class Settings(BaseSettings):
     default_completion_max_tokens: int = Field(default=1024, gt=0, le=32768)
     budget_reservation_ttl_seconds: int = Field(default=600, gt=0, le=86400)
     idempotency_ttl_seconds: int = Field(default=86400, ge=60, le=604800)
+    response_cache_enabled: bool = True
+    response_cache_ttl_seconds: int = Field(default=300, ge=60, le=86400)
+    response_cache_max_bytes: int = Field(default=262144, ge=1024, le=4194304)
 
     openai_api_key: SecretStr | None = None
     openai_model: str = Field(default="gpt-4o-mini", min_length=1)

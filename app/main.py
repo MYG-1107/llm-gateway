@@ -22,6 +22,8 @@ from app.api.v1.health import router as health_router
 from app.api.v1.router import router as v1_router
 from app.billing.errors import BillingError
 from app.billing.service import UsageBillingService
+from app.cache.redis_response_cache import RedisResponseCache
+from app.cache.response import ResponseCache
 from app.config import Settings
 from app.database import create_database
 from app.providers.anthropic import AnthropicProvider
@@ -55,6 +57,7 @@ def create_app(
     *,
     session_factory: async_sessionmaker[AsyncSession] | None = None,
     rate_limiter: RateLimiter | None = None,
+    response_cache: ResponseCache | None = None,
 ) -> FastAPI:
     """Create an app with injectable providers, database sessions, and limiter."""
     if provider is not None and providers is not None:
@@ -88,6 +91,19 @@ def create_app(
         )
     else:
         actual_rate_limiter = rate_limiter
+
+    actual_response_cache = response_cache
+    if (
+        actual_response_cache is None
+        and redis_client is not None
+        and app_settings.response_cache_enabled
+    ):
+        actual_response_cache = RedisResponseCache(
+            redis_client,
+            key_prefix=app_settings.redis_key_prefix,
+            ttl_seconds=app_settings.response_cache_ttl_seconds,
+            max_entry_bytes=app_settings.response_cache_max_bytes,
+        )
 
     default_models = {
         "openai": app_settings.openai_model,
@@ -158,10 +174,10 @@ def create_app(
     is_production = app_settings.app_env.strip().lower() == "production"
     application = FastAPI(
         title=app_settings.app_name,
-        version="0.13.0",
+        version="0.14.0",
         description=(
-            "A multi-provider LLM gateway with idempotent requests, tool calling, structured "
-            "outputs, budgets, routing, resilience, and observability."
+            "A multi-provider LLM gateway with response caching, idempotent requests, tool "
+            "calling, structured outputs, budgets, routing, resilience, and observability."
         ),
         docs_url=None if is_production else "/docs",
         redoc_url=None if is_production else "/redoc",
@@ -172,6 +188,7 @@ def create_app(
     application.state.chat_service = service
     application.state.session_factory = actual_session_factory
     application.state.rate_limiter = actual_rate_limiter
+    application.state.response_cache = actual_response_cache
     application.state.circuit_breaker = circuit_breaker
     application.state.routing_telemetry = routing_telemetry
     application.state.gateway_metrics = gateway_metrics

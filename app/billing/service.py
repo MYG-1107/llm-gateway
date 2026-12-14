@@ -412,6 +412,44 @@ class UsageBillingService:
             reserved_cost_usd=reserved_cost,
         )
 
+    async def record_cache_hit(
+        self,
+        session: AsyncSession,
+        *,
+        team_id: str,
+        provider: str,
+        model: str,
+        prompt_tokens: int,
+        completion_tokens: int,
+        latency_ms: int,
+    ) -> None:
+        """Record a served cached response without reserving or charging provider budget."""
+        now = datetime.now(timezone.utc)
+        session.add(
+            UsageRecord(
+                request_id=str(uuid4()),
+                team_id=team_id,
+                provider=provider,
+                model=model,
+                status="succeeded",
+                cache_hit=True,
+                prompt_tokens=max(0, prompt_tokens),
+                completion_tokens=max(0, completion_tokens),
+                input_price_per_million_usd=ZERO,
+                output_price_per_million_usd=ZERO,
+                reserved_cost_usd=ZERO,
+                actual_cost_usd=ZERO,
+                route_pricing_snapshot=[],
+                daily_period_start=now.date(),
+                monthly_period_start=now.date().replace(day=1),
+                latency_ms=max(0, latency_ms),
+                created_at=now,
+                completed_at=now,
+                reservation_expires_at=now,
+            )
+        )
+        await session.commit()
+
     async def settle_success(
         self,
         session: AsyncSession,

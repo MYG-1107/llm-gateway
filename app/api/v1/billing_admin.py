@@ -195,6 +195,7 @@ async def get_team_usage(
             provider=row.provider,
             model=row.model,
             status=row.status,
+            cache_hit=row.cache_hit,
             prompt_tokens=row.prompt_tokens,
             completion_tokens=row.completion_tokens,
             total_tokens=row.prompt_tokens + row.completion_tokens,

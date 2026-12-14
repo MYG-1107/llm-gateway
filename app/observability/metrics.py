@@ -96,6 +96,18 @@ class GatewayMetrics:
             "Requests rejected by team spending budgets.",
             registry=self.registry,
         )
+        self.response_cache_events = Counter(
+            "llm_gateway_response_cache_events",
+            "Provider-neutral response cache activity.",
+            ("result",),
+            registry=self.registry,
+        )
+        self.response_cache_tokens = Counter(
+            "llm_gateway_response_cache_tokens",
+            "Tokens served from cached responses.",
+            ("direction",),
+            registry=self.registry,
+        )
         self.circuit_state = Gauge(
             "llm_gateway_provider_circuit_state",
             "One-hot provider circuit state (closed/open/half_open/unknown).",
@@ -174,6 +186,21 @@ class GatewayMetrics:
 
     def record_budget_rejection(self) -> None:
         self.budget_rejections.inc()
+
+    def record_response_cache_event(self, result: str) -> None:
+        """Record a low-cardinality cache outcome."""
+        if result in {"hit", "miss", "error", "bypass"}:
+            self.response_cache_events.labels(result=result).inc()
+
+    def record_response_cache_hit(
+        self,
+        *,
+        prompt_tokens: int,
+        completion_tokens: int,
+    ) -> None:
+        self.record_response_cache_event("hit")
+        self.response_cache_tokens.labels(direction="input").inc(max(0, prompt_tokens))
+        self.response_cache_tokens.labels(direction="output").inc(max(0, completion_tokens))
 
     def set_circuit_state(self, provider: str, state: str) -> None:
         """Set one-hot state for a known provider circuit."""

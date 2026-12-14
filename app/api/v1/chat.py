@@ -61,6 +61,40 @@ def fingerprint_request(payload: ChatCompletionRequest) -> str:
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 
+def fingerprint_response_cache(
+    payload: ChatCompletionRequest,
+    *,
+    team_id: str,
+    routes: list[ProviderRoute],
+    routing_strategy: str,
+) -> str:
+    """Hash the exact normalized request and ordered route candidates for team-local reuse."""
+    canonical = json.dumps(
+        {
+            "cache_version": 1,
+            "team_id": team_id,
+            "routing_strategy": routing_strategy,
+            "routes": [
+                {"provider": route.provider, "model": route.model}
+                for route in routes
+            ],
+            "request": payload.model_dump(mode="json", exclude_none=True),
+        },
+        sort_keys=True,
+        separators=(",", ":"),
+        ensure_ascii=False,
+    )
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+def response_has_tool_calls(response: ChatCompletionResponse) -> bool:
+    """Never cache a response that hands execution to a caller-defined tool."""
+    return any(
+        choice.finish_reason == "tool_calls" or choice.message.tool_calls
+        for choice in response.choices
+    )
+
+
 def estimate_response_format_bytes(payload: ChatCompletionRequest) -> int:
     """Estimate the serialized structured-output schema included in the provider prompt."""
     if payload.response_format is None:
@@ -180,6 +214,8 @@ async def create_chat_completion(
     limiter: RateLimiter = request.app.state.rate_limiter
     billing: UsageBillingService = request.app.state.billing_service
     metrics = request.app.state.gateway_metrics
+    response_headers = response.headers
+    response_headers.setdefault("Cache-Control", "private, no-store")
 
     effective_payload = payload.model_copy(
         update={
@@ -214,6 +250,101 @@ async def create_chat_completion(
             return replay
 
     routes = resolve_routes(payload, service)
+    estimated_input_tokens = estimate_input_tokens(
+        effective_payload.messages,
+        additional_prompt_bytes=estimate_prompt_metadata_bytes(effective_payload),
+    )
+    route_costs = None
+    if settings.routing_strategy == "lowest_cost":
+        route_costs = await estimate_route_costs(
+            session,
+            routes,
+            estimated_input_tokens=estimated_input_tokens,
+            max_output_tokens=effective_payload.max_tokens or 0,
+        )
+    routes = await service.order_routes(routes, route_costs=route_costs)
+
+    cache_service = getattr(request.app.state, "response_cache", None)
+    cache_eligible = (
+        not effective_payload.stream
+        and idempotency_key_hash is None
+        and effective_payload.temperature == 0
+        and effective_payload.tools is None
+        and effective_payload.tool_choice is None
+        and all(
+            message.role != "tool" and not message.tool_calls
+            for message in effective_payload.messages
+        )
+    )
+    cache_bypass_directives = {
+        directive.strip().split("=", 1)[0].lower()
+        for directive in request.headers.get("cache-control", "").split(",")
+        if directive.strip()
+    }
+    cache_bypass = bool(
+        cache_bypass_directives.intersection({"no-store", "no-cache"})
+        or request.headers.get("x-cache-bypass", "").strip().lower()
+        in {"1", "true", "yes"}
+    )
+    cache_fingerprint: str | None = None
+    cache_write_allowed = cache_eligible and cache_service is not None and not cache_bypass
+
+    if cache_eligible and cache_service is not None and cache_bypass:
+        metrics.record_response_cache_event("bypass")
+        response_headers["X-LLM-Gateway-Cache"] = "BYPASS"
+    elif cache_eligible and cache_service is not None:
+        cache_fingerprint = fingerprint_response_cache(
+            effective_payload,
+            team_id=team.id,
+            routes=routes,
+            routing_strategy=settings.routing_strategy,
+        )
+        cache_started = time.perf_counter()
+        try:
+            cached = await cache_service.get(
+                team_id=team.id,
+                fingerprint=cache_fingerprint,
+            )
+        except Exception:
+            # Redis cache availability must never become inference availability.
+            metrics.record_response_cache_event("error")
+            response_headers["X-LLM-Gateway-Cache"] = "UNAVAILABLE"
+        else:
+            if cached is not None:
+                cache_decision = await limiter.consume(
+                    team_id=team.id,
+                    requests_per_minute=team.requests_per_minute,
+                    tokens_per_minute=team.tokens_per_minute,
+                    estimated_tokens=0,
+                )
+                if not cache_decision.allowed:
+                    metrics.record_rate_limit_rejection()
+                    raise rate_limit_exception(cache_decision)
+                cache_latency_ms = int((time.perf_counter() - cache_started) * 1000)
+                await billing.record_cache_hit(
+                    session,
+                    team_id=team.id,
+                    provider=cached.provider,
+                    model=cached.response.model,
+                    prompt_tokens=cached.response.usage.prompt_tokens,
+                    completion_tokens=cached.response.usage.completion_tokens,
+                    latency_ms=cache_latency_ms,
+                )
+                metrics.record_response_cache_hit(
+                    prompt_tokens=cached.response.usage.prompt_tokens,
+                    completion_tokens=cached.response.usage.completion_tokens,
+                )
+                response_headers["X-LLM-Gateway-Cache"] = "HIT"
+                return cached.response
+
+            metrics.record_response_cache_event("miss")
+            response_headers["X-LLM-Gateway-Cache"] = "MISS"
+    elif not cache_eligible and not effective_payload.stream and idempotency_key_hash is None:
+        metrics.record_response_cache_event("bypass")
+        response_headers["X-LLM-Gateway-Cache"] = "BYPASS"
+    elif cache_eligible and cache_service is None:
+        response_headers["X-LLM-Gateway-Cache"] = "DISABLED"
+
     rate_token_reservation = estimate_reserved_tokens(
         effective_payload,
         settings.default_completion_max_tokens,
@@ -228,20 +359,7 @@ async def create_chat_completion(
         metrics.record_rate_limit_rejection()
         raise rate_limit_exception(decision)
 
-    estimated_input_tokens = estimate_input_tokens(
-        effective_payload.messages,
-        additional_prompt_bytes=estimate_prompt_metadata_bytes(effective_payload),
-    )
     try:
-        route_costs = None
-        if settings.routing_strategy == "lowest_cost":
-            route_costs = await estimate_route_costs(
-                session,
-                routes,
-                estimated_input_tokens=estimated_input_tokens,
-                max_output_tokens=effective_payload.max_tokens or 0,
-            )
-        routes = await service.order_routes(routes, route_costs=route_costs)
         primary_route = routes[0]
         reservation = await billing.reserve(
             session,
@@ -480,6 +598,25 @@ async def create_chat_completion(
         completion_tokens=response.usage.completion_tokens,
         actual_cost_usd=float(actual_cost),
     )
+
+    if (
+        cache_write_allowed
+        and cache_fingerprint is not None
+        and not response_has_tool_calls(response)
+    ):
+        try:
+            stored = await cache_service.set(
+                team_id=team.id,
+                fingerprint=cache_fingerprint,
+                provider=outcome.provider,
+                response=response,
+            )
+            if not stored:
+                metrics.record_response_cache_event("bypass")
+        except Exception:
+            # A failed cache write does not invalidate a successful provider response.
+            metrics.record_response_cache_event("error")
+            response_headers["X-LLM-Gateway-Cache"] = "UNAVAILABLE"
 
     actual_rate_tokens = response.usage.total_tokens
     unused_rate_reservation = max(0, rate_token_reservation - actual_rate_tokens)
