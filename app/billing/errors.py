@@ -40,12 +40,6 @@ class ModelPolicyViolation(BillingError):
     public_message = "The provider/model policy no longer permits this request."
 
 
-class ModelPolicyViolation(BillingError):
-    status_code = 403
-    error_code = "model_policy_violation"
-    public_message = "The provider/model policy no longer permits this request."
-
-
 class IdempotencyKeyConflict(BillingError):
     status_code = 409
     error_code = "idempotency_key_payload_mismatch"
