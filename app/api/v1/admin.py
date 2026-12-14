@@ -16,6 +16,7 @@ from app.tenancy.schemas import (
     TeamCreateRequest,
     TeamResponse,
     TeamPolicyUpdateRequest,
+    TeamUsagePolicyUpdateRequest,
 )
 from app.tenancy.security import (
     api_key_display_prefix,
@@ -67,6 +68,13 @@ async def create_team(
         monthly_budget_usd=payload.monthly_budget_usd,
         allowed_providers=payload.allowed_providers,
         allowed_models=payload.allowed_models,
+        max_prompt_tokens=payload.max_prompt_tokens,
+        max_completion_tokens=payload.max_completion_tokens,
+        max_context_tokens=payload.max_context_tokens,
+        allow_streaming=payload.allow_streaming,
+        allow_tool_calling=payload.allow_tool_calling,
+        allow_structured_outputs=payload.allow_structured_outputs,
+        allow_response_cache=payload.allow_response_cache,
     )
     session.add(team)
     try:
@@ -188,6 +196,54 @@ async def update_team_provider_policy(
         team.allowed_providers = payload.allowed_providers
     if "allowed_models" in supplied:
         team.allowed_models = payload.allowed_models
+    await session.commit()
+    await session.refresh(team)
+    return team
+
+
+
+
+@router.get(
+    "/teams/{team_id}/usage-policy",
+    response_model=TeamResponse,
+    dependencies=[Depends(verify_admin_token)],
+)
+async def get_team_usage_policy(
+    team_id: str,
+    session: AsyncSession = Depends(get_db_session),
+) -> Team:
+    """Return a team's token ceilings and feature permissions."""
+    team = await session.get(Team, team_id)
+    if team is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Team not found.")
+    return team
+
+
+@router.patch(
+    "/teams/{team_id}/usage-policy",
+    response_model=TeamResponse,
+    dependencies=[Depends(verify_admin_token)],
+)
+async def update_team_usage_policy(
+    team_id: str,
+    payload: TeamUsagePolicyUpdateRequest,
+    session: AsyncSession = Depends(get_db_session),
+) -> Team:
+    """Update per-team token ceilings and feature permissions."""
+    team = await session.scalar(select(Team).where(Team.id == team_id).with_for_update())
+    if team is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Team not found.")
+    for field in (
+        "max_prompt_tokens",
+        "max_completion_tokens",
+        "max_context_tokens",
+        "allow_streaming",
+        "allow_tool_calling",
+        "allow_structured_outputs",
+        "allow_response_cache",
+    ):
+        if field in payload.model_fields_set:
+            setattr(team, field, getattr(payload, field))
     await session.commit()
     await session.refresh(team)
     return team

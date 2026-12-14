@@ -81,4 +81,11 @@ async def get_current_team(
             tuple(team.allowed_providers) if team.allowed_providers is not None else None
         ),
         allowed_models=(tuple(team.allowed_models) if team.allowed_models is not None else None),
+        max_prompt_tokens=team.max_prompt_tokens,
+        max_completion_tokens=team.max_completion_tokens,
+        max_context_tokens=team.max_context_tokens,
+        allow_streaming=team.allow_streaming,
+        allow_tool_calling=team.allow_tool_calling,
+        allow_structured_outputs=team.allow_structured_outputs,
+        allow_response_cache=team.allow_response_cache,
     )
