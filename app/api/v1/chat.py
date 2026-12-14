@@ -1,12 +1,13 @@
 """Authenticated, rate-limited, budget-controlled chat-completion endpoint."""
 
 import asyncio
+import hashlib
 import json
 import time
 from uuid import uuid4
 from decimal import Decimal
 
-from fastapi import APIRouter, Depends, HTTPException, Request, status
+from fastapi import APIRouter, Depends, Header, HTTPException, Request, Response, status
 from fastapi.responses import StreamingResponse
 from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -24,6 +25,40 @@ from app.tenancy.context import TeamContext
 
 
 router = APIRouter(prefix="/v1", tags=["chat"])
+
+
+def validate_idempotency_key(value: str) -> str:
+    """Accept a bounded visible-ASCII key without persisting its plaintext value."""
+    if (
+        not value
+        or len(value) > 255
+        or not value.isascii()
+        or any(ord(character) < 33 or ord(character) > 126 for character in value)
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail={
+                "error": "invalid_idempotency_key",
+                "message": "Idempotency-Key must contain 1–255 visible ASCII characters.",
+            },
+        )
+    return value
+
+
+def hash_idempotency_key(value: str) -> str:
+    """Hash the caller key before it is stored in the usage database."""
+    return hashlib.sha256(value.encode("ascii")).hexdigest()
+
+
+def fingerprint_request(payload: ChatCompletionRequest) -> str:
+    """Hash canonical validated request JSON to detect key reuse with changed input."""
+    canonical = json.dumps(
+        payload.model_dump(mode="json", exclude_none=True),
+        sort_keys=True,
+        separators=(",", ":"),
+        ensure_ascii=False,
+    )
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 
 def estimate_response_format_bytes(payload: ChatCompletionRequest) -> int:
@@ -134,6 +169,8 @@ async def estimate_route_costs(
 async def create_chat_completion(
     payload: ChatCompletionRequest,
     request: Request,
+    response: Response,
+    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
     service: ChatCompletionService = Depends(get_chat_service),
     team: TeamContext = Depends(get_current_team),
     session: AsyncSession = Depends(get_db_session),
@@ -144,13 +181,39 @@ async def create_chat_completion(
     billing: UsageBillingService = request.app.state.billing_service
     metrics = request.app.state.gateway_metrics
 
-    routes = resolve_routes(payload, service)
     effective_payload = payload.model_copy(
         update={
             "max_tokens": payload.max_tokens or settings.default_completion_max_tokens,
         }
     )
 
+    idempotency_key_hash: str | None = None
+    request_fingerprint: str | None = None
+    if idempotency_key is not None:
+        if effective_payload.stream:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail={
+                    "error": "idempotency_not_supported_for_streaming",
+                    "message": (
+                        "Idempotency-Key is supported for non-streaming chat completions only."
+                    ),
+                },
+            )
+        validated_key = validate_idempotency_key(idempotency_key)
+        idempotency_key_hash = hash_idempotency_key(validated_key)
+        request_fingerprint = fingerprint_request(effective_payload)
+        replay = await billing.lookup_idempotency(
+            session,
+            team_id=team.id,
+            key_hash=idempotency_key_hash,
+            request_fingerprint=request_fingerprint,
+        )
+        if replay is not None:
+            response.headers["Idempotency-Replayed"] = "true"
+            return replay
+
+    routes = resolve_routes(payload, service)
     rate_token_reservation = estimate_reserved_tokens(
         effective_payload,
         settings.default_completion_max_tokens,
@@ -188,6 +251,8 @@ async def create_chat_completion(
             estimated_input_tokens=estimated_input_tokens,
             max_output_tokens=effective_payload.max_tokens or 0,
             routing_candidates=[(route.provider, route.model) for route in routes],
+            idempotency_key_hash=idempotency_key_hash,
+            request_fingerprint=request_fingerprint,
         )
     except BillingError as exc:
         if getattr(exc, "error_code", None) == "team_budget_exceeded":
@@ -205,6 +270,15 @@ async def create_chat_completion(
             tokens_per_minute=team.tokens_per_minute,
         )
         raise
+
+    if isinstance(reservation, ChatCompletionResponse):
+        await limiter.refund_tokens(
+            team_id=team.id,
+            tokens=rate_token_reservation,
+            tokens_per_minute=team.tokens_per_minute,
+        )
+        response.headers["Idempotency-Replayed"] = "true"
+        return reservation
 
     if effective_payload.stream:
         async def stream_body():
@@ -394,6 +468,11 @@ async def create_chat_completion(
         latency_ms=latency_ms,
         provider=outcome.provider,
         model=outcome.model,
+        response_payload=(
+            response.model_dump(mode="json")
+            if idempotency_key_hash is not None
+            else None
+        ),
     )
     metrics.record_completion(
         provider=outcome.provider,

@@ -1,4 +1,4 @@
-"""Transactional usage accounting and daily/monthly budget reservations."""
+"""Transactional usage accounting, budget reservations, and idempotent request replay."""
 
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
@@ -6,11 +6,20 @@ from decimal import Decimal
 from uuid import uuid4
 
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.billing.errors import ModelPricingNotConfigured, TeamBudgetExceeded
+from app.billing.errors import (
+    BillingError,
+    IdempotencyKeyAlreadyUsed,
+    IdempotencyKeyConflict,
+    IdempotencyRequestInProgress,
+    ModelPricingNotConfigured,
+    TeamBudgetExceeded,
+)
 from app.billing.models import BudgetWindow, ModelPricing, UsageRecord
 from app.billing.pricing import calculate_cost
+from app.schemas import ChatCompletionResponse
 from app.tenancy.models import Team
 
 
@@ -27,14 +36,20 @@ class UsageReservation:
 
 
 class UsageBillingService:
-    """Reserve budget before inference and reconcile actual usage afterward.
+    """Reserve budgets, reconcile provider usage, and replay keyed completions.
 
-    A row lock on the owning team serializes budget reservations for that team in
-    PostgreSQL. Daily and monthly window balances are updated in the same transaction.
+    A row lock on the owning team serializes budget and idempotency decisions for that
+    team in PostgreSQL. A unique database index remains the final guard against two
+    workers creating the same team/key pair.
     """
 
-    def __init__(self, reservation_ttl_seconds: int = 600) -> None:
+    def __init__(
+        self,
+        reservation_ttl_seconds: int = 600,
+        idempotency_ttl_seconds: int = 86400,
+    ) -> None:
         self._reservation_ttl_seconds = reservation_ttl_seconds
+        self._idempotency_ttl_seconds = idempotency_ttl_seconds
 
     async def _get_window(
         self,
@@ -106,6 +121,116 @@ class UsageBillingService:
             usage.error_code = "reservation_expired"
             usage.completed_at = now
 
+    async def _prune_expired_idempotency(
+        self,
+        session: AsyncSession,
+        *,
+        team_id: str,
+        now: datetime,
+    ) -> None:
+        """Delete cached response bodies and release keys after their replay window."""
+        expired_rows = await session.scalars(
+            select(UsageRecord)
+            .where(
+                UsageRecord.team_id == team_id,
+                UsageRecord.idempotency_key_hash.is_not(None),
+                UsageRecord.status != "pending",
+                UsageRecord.idempotency_expires_at <= now,
+            )
+            .with_for_update()
+        )
+        for usage in expired_rows:
+            usage.idempotency_key_hash = None
+            usage.request_fingerprint = None
+            usage.idempotency_expires_at = None
+            usage.response_payload = None
+        await session.flush()
+
+    async def _existing_idempotent_response(
+        self,
+        session: AsyncSession,
+        *,
+        team_id: str,
+        key_hash: str,
+        request_fingerprint: str,
+        now: datetime,
+    ) -> ChatCompletionResponse | None:
+        """Return a replay or raise a conflict for an existing, unexpired key."""
+        usage = await session.scalar(
+            select(UsageRecord)
+            .where(
+                UsageRecord.team_id == team_id,
+                UsageRecord.idempotency_key_hash == key_hash,
+            )
+            .with_for_update()
+        )
+        if usage is None:
+            return None
+
+        if usage.status == "pending":
+            raise IdempotencyRequestInProgress()
+
+        expires_at = usage.idempotency_expires_at
+        if expires_at is None:
+            expired = True
+        else:
+            if expires_at.tzinfo is None:
+                expires_at = expires_at.replace(tzinfo=timezone.utc)
+            expired = expires_at <= now
+
+        if expired:
+            # Keep the usage audit row, but release the unique key and erase the cached
+            # model response once the configured replay-retention period has elapsed.
+            usage.idempotency_key_hash = None
+            usage.request_fingerprint = None
+            usage.idempotency_expires_at = None
+            usage.response_payload = None
+            await session.flush()
+            return None
+
+        if usage.request_fingerprint != request_fingerprint:
+            raise IdempotencyKeyConflict()
+        if usage.status == "succeeded" and usage.response_payload is not None:
+            return ChatCompletionResponse.model_validate(usage.response_payload)
+        raise IdempotencyKeyAlreadyUsed()
+
+    async def lookup_idempotency(
+        self,
+        session: AsyncSession,
+        *,
+        team_id: str,
+        key_hash: str,
+        request_fingerprint: str,
+    ) -> ChatCompletionResponse | None:
+        """Check a key before rate limiting; successful duplicates replay without spend."""
+        now = datetime.now(timezone.utc)
+        await session.scalar(
+            select(Team).where(Team.id == team_id).with_for_update()
+        )
+        try:
+            await self._release_expired_reservations(
+                session,
+                team_id=team_id,
+                now=now,
+            )
+            await self._prune_expired_idempotency(
+                session,
+                team_id=team_id,
+                now=now,
+            )
+            replay = await self._existing_idempotent_response(
+                session,
+                team_id=team_id,
+                key_hash=key_hash,
+                request_fingerprint=request_fingerprint,
+                now=now,
+            )
+            await session.commit()
+            return replay
+        except BillingError:
+            await session.rollback()
+            raise
+
     async def reserve(
         self,
         session: AsyncSession,
@@ -116,8 +241,15 @@ class UsageBillingService:
         estimated_input_tokens: int,
         max_output_tokens: int,
         routing_candidates: list[tuple[str, str]] | None = None,
-    ) -> UsageReservation:
-        """Reserve the highest priced configured route and persist all price snapshots."""
+        idempotency_key_hash: str | None = None,
+        request_fingerprint: str | None = None,
+    ) -> UsageReservation | ChatCompletionResponse:
+        """Reserve budget or return a completed response for a concurrent duplicate."""
+        if bool(idempotency_key_hash) != bool(request_fingerprint):
+            raise ValueError(
+                "Idempotency key hash and request fingerprint must be provided together."
+            )
+
         now = datetime.now(timezone.utc)
         day_start = now.date()
         month_start = day_start.replace(day=1)
@@ -133,6 +265,27 @@ class UsageBillingService:
             team_id=team_id,
             now=now,
         )
+        await self._prune_expired_idempotency(
+            session,
+            team_id=team_id,
+            now=now,
+        )
+
+        if idempotency_key_hash and request_fingerprint:
+            try:
+                replay = await self._existing_idempotent_response(
+                    session,
+                    team_id=team_id,
+                    key_hash=idempotency_key_hash,
+                    request_fingerprint=request_fingerprint,
+                    now=now,
+                )
+            except BillingError:
+                await session.rollback()
+                raise
+            if replay is not None:
+                await session.commit()
+                return replay
 
         candidate_pairs = list(dict.fromkeys(routing_candidates or [(provider, model)]))
         if (provider, model) not in candidate_pairs:
@@ -227,9 +380,29 @@ class UsageBillingService:
             reservation_expires_at=now + timedelta(
                 seconds=self._reservation_ttl_seconds
             ),
+            idempotency_key_hash=idempotency_key_hash,
+            request_fingerprint=request_fingerprint,
+            idempotency_expires_at=(
+                now + timedelta(seconds=self._idempotency_ttl_seconds)
+                if idempotency_key_hash
+                else None
+            ),
         )
         session.add(usage)
-        await session.commit()
+        try:
+            await session.commit()
+        except IntegrityError:
+            await session.rollback()
+            if idempotency_key_hash and request_fingerprint:
+                replay = await self.lookup_idempotency(
+                    session,
+                    team_id=team_id,
+                    key_hash=idempotency_key_hash,
+                    request_fingerprint=request_fingerprint,
+                )
+                if replay is not None:
+                    return replay
+            raise
 
         return UsageReservation(
             request_id=request_id,
@@ -249,8 +422,9 @@ class UsageBillingService:
         latency_ms: int,
         provider: str | None = None,
         model: str | None = None,
+        response_payload: dict | None = None,
     ) -> Decimal:
-        """Settle actual usage using the saved price of the provider that served it."""
+        """Settle actual usage and save a successful response for keyed replay."""
         usage, daily, monthly = await self._load_pending(session, reservation)
         actual_provider = provider or usage.provider
         actual_model = model or usage.model
@@ -298,6 +472,10 @@ class UsageBillingService:
         usage.status = "succeeded"
         usage.latency_ms = max(0, latency_ms)
         usage.completed_at = datetime.now(timezone.utc)
+        if usage.idempotency_key_hash is not None:
+            if response_payload is None:
+                raise RuntimeError("An idempotent success must persist its response payload.")
+            usage.response_payload = response_payload
         await session.commit()
         return actual_cost
 

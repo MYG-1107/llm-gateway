@@ -20,6 +20,7 @@ class FakeProvider:
     def __init__(self, error: ProviderError | None = None) -> None:
         self.error = error
         self.last_request: ChatCompletionRequest | None = None
+        self.complete_calls = 0
         self.response_override: ChatCompletionResponse | None = None
         self.stream_override: list[ProviderStreamChunk] | None = None
         self.closed = False
@@ -29,6 +30,7 @@ class FakeProvider:
         return True
 
     async def complete(self, request: ChatCompletionRequest) -> ChatCompletionResponse:
+        self.complete_calls += 1
         self.last_request = request
         if self.error:
             raise self.error
