@@ -3,7 +3,34 @@
 from datetime import datetime
 from decimal import Decimal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
+
+
+_ALLOWED_PROVIDERS = {"openai", "anthropic", "ollama"}
+
+
+def _validate_provider_allowlist(value: list[str] | None) -> list[str] | None:
+    if value is not None and (
+        len(value) != len(set(value)) or not set(value) <= _ALLOWED_PROVIDERS
+    ):
+        raise ValueError(
+            "allowed_providers must contain unique supported providers: "
+            "openai, anthropic, ollama."
+        )
+    return value
+
+
+def _validate_model_allowlist(value: list[str] | None) -> list[str] | None:
+    invalid = value is not None and (
+        len(value) != len(set(value))
+        or any(not item or item != item.strip() or len(item) > 128 for item in value)
+    )
+    if invalid:
+        raise ValueError(
+            "allowed_models must contain unique, non-empty model IDs up to "
+            "128 characters without surrounding whitespace."
+        )
+    return value
 
 
 class TeamCreateRequest(BaseModel):
@@ -14,6 +41,18 @@ class TeamCreateRequest(BaseModel):
     tokens_per_minute: int = Field(default=60000, ge=1, le=100000000)
     daily_budget_usd: Decimal | None = Field(default=None, ge=0, max_digits=14, decimal_places=6)
     monthly_budget_usd: Decimal | None = Field(default=None, ge=0, max_digits=14, decimal_places=6)
+    allowed_providers: list[str] | None = None
+    allowed_models: list[str] | None = None
+
+    @field_validator("allowed_providers")
+    @classmethod
+    def validate_allowed_providers(cls, value: list[str] | None) -> list[str] | None:
+        return _validate_provider_allowlist(value)
+
+    @field_validator("allowed_models")
+    @classmethod
+    def validate_allowed_models(cls, value: list[str] | None) -> list[str] | None:
+        return _validate_model_allowlist(value)
 
 
 class TeamResponse(BaseModel):
@@ -26,7 +65,28 @@ class TeamResponse(BaseModel):
     tokens_per_minute: int
     daily_budget_usd: Decimal | None
     monthly_budget_usd: Decimal | None
+    allowed_providers: list[str] | None = None
+    allowed_models: list[str] | None = None
     created_at: datetime
+
+
+class TeamPolicyUpdateRequest(BaseModel):
+    """Partial admin update; null removes restrictions and [] denies all."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    allowed_providers: list[str] | None = None
+    allowed_models: list[str] | None = None
+
+    @field_validator("allowed_providers")
+    @classmethod
+    def validate_allowed_providers(cls, value: list[str] | None) -> list[str] | None:
+        return _validate_provider_allowlist(value)
+
+    @field_validator("allowed_models")
+    @classmethod
+    def validate_allowed_models(cls, value: list[str] | None) -> list[str] | None:
+        return _validate_model_allowlist(value)
 
 
 class ApiKeyCreateRequest(BaseModel):

@@ -20,6 +20,14 @@ class TeamBudgetExceeded(BillingError):
 
 
 
+class TeamProviderPolicyViolation(BillingError):
+    status_code = 403
+    error_code = "team_provider_policy_violation"
+    public_message = (
+        "This team's provider policy no longer permits the requested route or cached response."
+    )
+
+
 class IdempotencyKeyConflict(BillingError):
     status_code = 409
     error_code = "idempotency_key_payload_mismatch"

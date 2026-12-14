@@ -77,4 +77,8 @@ async def get_current_team(
         name=team.name,
         requests_per_minute=team.requests_per_minute,
         tokens_per_minute=team.tokens_per_minute,
+        allowed_providers=(
+            tuple(team.allowed_providers) if team.allowed_providers is not None else None
+        ),
+        allowed_models=(tuple(team.allowed_models) if team.allowed_models is not None else None),
     )

@@ -15,6 +15,7 @@ from app.tenancy.schemas import (
     ApiKeyRevokedResponse,
     TeamCreateRequest,
     TeamResponse,
+    TeamPolicyUpdateRequest,
 )
 from app.tenancy.security import (
     api_key_display_prefix,
@@ -64,6 +65,8 @@ async def create_team(
         tokens_per_minute=payload.tokens_per_minute,
         daily_budget_usd=payload.daily_budget_usd,
         monthly_budget_usd=payload.monthly_budget_usd,
+        allowed_providers=payload.allowed_providers,
+        allowed_models=payload.allowed_models,
     )
     session.add(team)
     try:
@@ -147,6 +150,47 @@ async def revoke_api_key(
     await session.commit()
     return ApiKeyRevokedResponse(id=key_record.id, is_active=key_record.is_active)
 
+
+
+
+@router.get(
+    "/teams/{team_id}/provider-policy",
+    response_model=TeamResponse,
+    dependencies=[Depends(verify_admin_token)],
+)
+async def get_team_provider_policy(
+    team_id: str,
+    session: AsyncSession = Depends(get_db_session),
+) -> Team:
+    """Return a team's current provider and model restrictions."""
+    team = await session.get(Team, team_id)
+    if team is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Team not found.")
+    return team
+
+
+@router.patch(
+    "/teams/{team_id}/provider-policy",
+    response_model=TeamResponse,
+    dependencies=[Depends(verify_admin_token)],
+)
+async def update_team_provider_policy(
+    team_id: str,
+    payload: TeamPolicyUpdateRequest,
+    session: AsyncSession = Depends(get_db_session),
+) -> Team:
+    """Update tenant allowlists. Null clears a restriction; an empty list denies all."""
+    team = await session.get(Team, team_id)
+    if team is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Team not found.")
+    supplied = payload.model_fields_set
+    if "allowed_providers" in supplied:
+        team.allowed_providers = payload.allowed_providers
+    if "allowed_models" in supplied:
+        team.allowed_models = payload.allowed_models
+    await session.commit()
+    await session.refresh(team)
+    return team
 
 
 @router.get(

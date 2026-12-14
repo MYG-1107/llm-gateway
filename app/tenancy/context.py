@@ -9,3 +9,5 @@ class TeamContext:
     name: str
     requests_per_minute: int
     tokens_per_minute: int
+    allowed_providers: tuple[str, ...] | None = None
+    allowed_models: tuple[str, ...] | None = None
