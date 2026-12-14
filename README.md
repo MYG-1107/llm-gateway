@@ -4,7 +4,7 @@ A multi-provider LLM gateway built with FastAPI. It provides one normalized chat
 API for OpenAI, Anthropic Claude, and Ollama, with team API-key authentication, distributed
 request/token quotas, persistent usage accounting, and daily/monthly spending budgets.
 
-> **Status:** Phases 1–13 are implemented; Phase 14 adds team-scoped exact response caching. The gateway includes
+> **Status:** Phases 1–14 are implemented; Phase 15 adds team-level provider governance. The gateway includes
 > provider adapters, team authentication, Redis quotas, budgets, provider failover, circuit breakers,
 > observability, streaming, evaluation, distributed routing, structured JSON outputs, and
 > provider-neutral tool calling.
@@ -17,6 +17,7 @@ request/token quotas, persistent usage accounting, and daily/monthly spending bu
 - Provider-neutral function tools, assistant tool-call responses, tool-result history, and streamed tool-call deltas for OpenAI, Anthropic, and Ollama.
 - Team-scoped idempotency for non-streaming chat completions, with payload conflict detection, replayed successful responses, and bounded response retention.
 - Exact provider-neutral response caching in Redis, with team isolation, configurable TTL and entry-size limits, explicit opt-out, zero-cost cache-hit accounting, and fail-open behavior when Redis caching is unavailable.
+- Per-team provider and model allowlists, managed through authenticated admin endpoints and enforced across primary and fallback routes before inference.
 - Tool definitions and tool-call history are included in request quota and budget estimates; the gateway never executes caller-provided functions.
 - Persisted teams and API-key records; only SHA-256 API-key digests are stored.
 - Admin-token-protected team, key, pricing, budget, and usage-report endpoints.
@@ -543,6 +544,25 @@ curl http://localhost:8000/admin/v1/provider-health \
   -H "X-Admin-Token: $ADMIN_API_TOKEN"
 ~~~
 
+### Team provider and model policies
+
+Administrators can restrict each team to an explicit allowlist of providers and/or model IDs.
+Use `PATCH /admin/v1/teams/{team_id}/provider-policy` with `X-Admin-Token` to update either
+field, and `GET` on the same path to inspect the policy. A `null` value removes that restriction;
+an empty array denies all providers/models in that dimension. When a request specifies a
+forbidden provider or model, the gateway returns HTTP 403 before quota reservation or inference.
+For implicit routing, disallowed primary/fallback candidates are removed before route ordering,
+pricing, and response-cache fingerprinting, so failover cannot escape the team's policy.
+
+Example:
+
+~~~bash
+curl -X PATCH http://localhost:8000/admin/v1/teams/TEAM_ID/provider-policy \
+  -H "X-Admin-Token: $ADMIN_API_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"allowed_providers":["openai"],"allowed_models":["gpt-4o-mini"]}'
+~~~
+
 ### Route optimization
 
 Set ROUTING_STRATEGY to one of the following values:
@@ -830,7 +850,9 @@ charges.
     retention. Implemented.
 14. **Phase 14 — Provider-neutral response caching:** exact request fingerprints, team-isolated
     Redis TTL cache, opt-out controls, zero-cost usage accounting, cache metrics, and fail-open
-    inference behavior. In review.
+    inference behavior. Implemented.
+15. **Phase 15 — Advanced provider governance:** per-team provider/model allowlists, admin policy
+    management, and enforcement across primary and fallback route candidates. In review.
 
 ## Security boundary
 
