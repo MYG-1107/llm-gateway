@@ -9,10 +9,13 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.v1.dependencies import get_db_session
-from app.tenancy.models import ApiKey, Team
+from app.tenancy.models import ApiKey, ApiKeyAuditEvent, Team
 from app.tenancy.schemas import (
     ApiKeyCreateRequest,
     ApiKeyCreatedResponse,
+    ApiKeyAdminResponse,
+    ApiKeyAuditEventResponse,
+    ApiKeyPolicyUpdateRequest,
     ApiKeyRevokedResponse,
     TeamCreateRequest,
     TeamResponse,
@@ -116,15 +119,31 @@ async def create_api_key(
                 detail="API key expiry must be in the future.",
             )
 
+    if payload.requests_per_minute_limit is not None and payload.requests_per_minute_limit > team.requests_per_minute:
+        raise HTTPException(status_code=422, detail="API-key requests/minute limit cannot exceed the team limit.")
+    if payload.tokens_per_minute_limit is not None and payload.tokens_per_minute_limit > team.tokens_per_minute:
+        raise HTTPException(status_code=422, detail="API-key tokens/minute limit cannot exceed the team limit.")
+
     plaintext_key = generate_api_key()
     key_record = ApiKey(
-        team_id=team_id,
-        name=payload.name,
+        team_id=team_id, name=payload.name,
         key_prefix=api_key_display_prefix(plaintext_key),
-        key_hash=hash_api_key(plaintext_key),
-        expires_at=expires_at,
+        key_hash=hash_api_key(plaintext_key), expires_at=expires_at,
+        scopes=payload.scopes,
+        requests_per_minute_limit=payload.requests_per_minute_limit,
+        tokens_per_minute_limit=payload.tokens_per_minute_limit,
     )
     session.add(key_record)
+    await session.flush()
+    session.add(ApiKeyAuditEvent(
+        team_id=team_id, api_key_id=key_record.id, action="created",
+        details={
+            "name": key_record.name, "scopes": key_record.scopes,
+            "requests_per_minute_limit": key_record.requests_per_minute_limit,
+            "tokens_per_minute_limit": key_record.tokens_per_minute_limit,
+            "expires_at": key_record.expires_at.isoformat() if key_record.expires_at else None,
+        },
+    ))
     await session.commit()
     await session.refresh(key_record)
 
@@ -136,6 +155,9 @@ async def create_api_key(
         api_key=plaintext_key,
         created_at=key_record.created_at,
         expires_at=key_record.expires_at,
+        scopes=key_record.scopes,
+        requests_per_minute_limit=key_record.requests_per_minute_limit,
+        tokens_per_minute_limit=key_record.tokens_per_minute_limit,
     )
 
 
@@ -156,11 +178,125 @@ async def revoke_api_key(
             detail="API key not found.",
         )
     key_record.is_active = False
+    session.add(ApiKeyAuditEvent(
+        team_id=key_record.team_id, api_key_id=key_record.id,
+        action="revoked", details={"name": key_record.name},
+    ))
     await session.commit()
     return ApiKeyRevokedResponse(id=key_record.id, is_active=key_record.is_active)
 
 
 
+
+
+
+@router.get("/teams/{team_id}/api-keys", response_model=list[ApiKeyAdminResponse],
+            dependencies=[Depends(verify_admin_token)])
+async def list_team_api_keys(team_id: str, session: AsyncSession = Depends(get_db_session)) -> list[ApiKey]:
+    """List safe metadata only; API-key hashes and secrets are never returned."""
+    if await session.get(Team, team_id) is None:
+        raise HTTPException(status_code=404, detail="Team not found.")
+    rows = await session.scalars(select(ApiKey).where(ApiKey.team_id == team_id).order_by(ApiKey.created_at.desc()))
+    return list(rows.all())
+
+
+@router.patch("/api-keys/{api_key_id}/policy", response_model=ApiKeyAdminResponse,
+              dependencies=[Depends(verify_admin_token)])
+async def update_api_key_policy(
+    api_key_id: str, payload: ApiKeyPolicyUpdateRequest,
+    session: AsyncSession = Depends(get_db_session),
+) -> ApiKey:
+    """Update scopes, per-key limits, or expiry and append a policy audit event."""
+    key = await session.scalar(select(ApiKey).where(ApiKey.id == api_key_id).with_for_update())
+    if key is None:
+        raise HTTPException(status_code=404, detail="API key not found.")
+    team = await session.get(Team, key.team_id)
+    fields = payload.model_fields_set
+    rpm = payload.requests_per_minute_limit if "requests_per_minute_limit" in fields else key.requests_per_minute_limit
+    tpm = payload.tokens_per_minute_limit if "tokens_per_minute_limit" in fields else key.tokens_per_minute_limit
+    if rpm is not None and rpm > team.requests_per_minute:
+        raise HTTPException(status_code=422, detail="API-key requests/minute limit cannot exceed the team limit.")
+    if tpm is not None and tpm > team.tokens_per_minute:
+        raise HTTPException(status_code=422, detail="API-key tokens/minute limit cannot exceed the team limit.")
+    changes = {}
+    if "scopes" in fields and payload.scopes is not None:
+        key.scopes = payload.scopes
+        changes["scopes"] = payload.scopes
+    if "requests_per_minute_limit" in fields:
+        key.requests_per_minute_limit = payload.requests_per_minute_limit
+        changes["requests_per_minute_limit"] = payload.requests_per_minute_limit
+    if "tokens_per_minute_limit" in fields:
+        key.tokens_per_minute_limit = payload.tokens_per_minute_limit
+        changes["tokens_per_minute_limit"] = payload.tokens_per_minute_limit
+    if "expires_at" in fields:
+        expiry = payload.expires_at
+        if expiry is not None:
+            if expiry.tzinfo is None:
+                expiry = expiry.replace(tzinfo=timezone.utc)
+            if expiry <= datetime.now(timezone.utc):
+                raise HTTPException(status_code=422, detail="API key expiry must be in the future.")
+        key.expires_at = expiry
+        changes["expires_at"] = expiry.isoformat() if expiry else None
+    session.add(ApiKeyAuditEvent(team_id=key.team_id, api_key_id=key.id,
+        action="policy_updated", details={"updated_fields": sorted(changes), "changes": changes}))
+    await session.commit()
+    await session.refresh(key)
+    return key
+
+
+@router.post("/api-keys/{api_key_id}/rotate", response_model=ApiKeyCreatedResponse,
+             status_code=status.HTTP_201_CREATED, dependencies=[Depends(verify_admin_token)])
+async def rotate_api_key(api_key_id: str, session: AsyncSession = Depends(get_db_session)) -> ApiKeyCreatedResponse:
+    """Atomically revoke an active key and issue a replacement with identical policy."""
+    old = await session.scalar(select(ApiKey).where(ApiKey.id == api_key_id).with_for_update())
+    if old is None:
+        raise HTTPException(status_code=404, detail="API key not found.")
+    if not old.is_active:
+        raise HTTPException(status_code=409, detail="Only an active API key can be rotated.")
+    expiry = old.expires_at
+    if expiry is not None and expiry.tzinfo is None:
+        expiry = expiry.replace(tzinfo=timezone.utc)
+    if expiry is not None and expiry <= datetime.now(timezone.utc):
+        raise HTTPException(status_code=409, detail="Expired API keys cannot be rotated.")
+    secret = generate_api_key()
+    new = ApiKey(
+        team_id=old.team_id, name=old.name, key_prefix=api_key_display_prefix(secret),
+        key_hash=hash_api_key(secret), expires_at=old.expires_at, scopes=list(old.scopes or []),
+        requests_per_minute_limit=old.requests_per_minute_limit,
+        tokens_per_minute_limit=old.tokens_per_minute_limit,
+    )
+    old.is_active = False
+    session.add(new)
+    await session.flush()
+    session.add_all([
+        ApiKeyAuditEvent(team_id=old.team_id, api_key_id=old.id, action="rotated",
+                         details={"replacement_api_key_id": new.id}),
+        ApiKeyAuditEvent(team_id=new.team_id, api_key_id=new.id, action="created_by_rotation",
+                         details={"replaces_api_key_id": old.id, "name": new.name}),
+    ])
+    await session.commit()
+    await session.refresh(new)
+    return ApiKeyCreatedResponse(
+        id=new.id, team_id=new.team_id, name=new.name, key_prefix=new.key_prefix,
+        api_key=secret, created_at=new.created_at, expires_at=new.expires_at,
+        scopes=new.scopes, requests_per_minute_limit=new.requests_per_minute_limit,
+        tokens_per_minute_limit=new.tokens_per_minute_limit,
+    )
+
+
+@router.get("/teams/{team_id}/api-key-audit-events", response_model=list[ApiKeyAuditEventResponse],
+            dependencies=[Depends(verify_admin_token)])
+async def list_team_api_key_audit_events(
+    team_id: str, limit: int = 100, session: AsyncSession = Depends(get_db_session)
+) -> list[ApiKeyAuditEvent]:
+    """Return recent API-key lifecycle and policy audit events."""
+    if limit < 1 or limit > 100:
+        raise HTTPException(status_code=422, detail="limit must be between 1 and 100.")
+    if await session.get(Team, team_id) is None:
+        raise HTTPException(status_code=404, detail="Team not found.")
+    rows = await session.scalars(select(ApiKeyAuditEvent).where(
+        ApiKeyAuditEvent.team_id == team_id).order_by(ApiKeyAuditEvent.created_at.desc()).limit(limit))
+    return list(rows.all())
 
 @router.get(
     "/teams/{team_id}/provider-policy",

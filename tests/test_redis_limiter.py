@@ -43,7 +43,19 @@ def test_redis_rate_limiter_enforces_token_and_request_buckets() -> None:
             assert token_limited.limit_type == "tokens"
             assert token_limited.retry_after_seconds >= 1
 
-            # An independent team receives an independent full bucket.
+            key_first = await limiter.consume(
+                team_id=other_team_id, requests_per_minute=10, tokens_per_minute=100,
+                estimated_tokens=1, api_key_id="key-one",
+                api_key_requests_per_minute=1, api_key_tokens_per_minute=10,
+            )
+            assert key_first.allowed is True
+            key_limited = await limiter.consume(
+                team_id=other_team_id, requests_per_minute=10, tokens_per_minute=100,
+                estimated_tokens=1, api_key_id="key-one",
+                api_key_requests_per_minute=1, api_key_tokens_per_minute=10,
+            )
+            assert key_limited.allowed is False
+            assert key_limited.limit_type == "key_requests"
             independent = await limiter.consume(
                 team_id=other_team_id,
                 requests_per_minute=2,

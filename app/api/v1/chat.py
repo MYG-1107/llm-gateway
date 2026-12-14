@@ -151,7 +151,7 @@ def rate_limit_exception(decision: RateLimitDecision) -> HTTPException:
         detail={
             "error": "rate_limit_exceeded",
             "limit": limit_type,
-            "message": "The team's per-minute gateway quota has been exceeded.",
+            "message": "The applicable team or API-key per-minute quota has been exceeded.",
         },
         headers={"Retry-After": str(max(1, decision.retry_after_seconds))},
     )
@@ -232,6 +232,19 @@ async def create_chat_completion(
         )
     )
     requires_structured_outputs = effective_payload.response_format is not None
+    required_scopes = {"chat:completions"}
+    if effective_payload.stream:
+        required_scopes.add("chat:stream")
+    if requires_tool_calling:
+        required_scopes.add("chat:tools")
+    if requires_structured_outputs:
+        required_scopes.add("chat:structured_outputs")
+    missing_scopes = sorted(required_scopes - set(team.api_key_scopes))
+    if missing_scopes:
+        raise HTTPException(status_code=403, detail={
+            "error": "api_key_scope_missing", "missing_scopes": missing_scopes,
+            "message": "This API key is not authorized for the requested chat capability.",
+        })
     if effective_payload.stream and not team.allow_streaming:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
@@ -492,6 +505,9 @@ async def create_chat_completion(
             if cached is not None:
                 cache_decision = await limiter.consume(
                     team_id=team.id,
+                    api_key_id=team.api_key_id,
+                    api_key_requests_per_minute=team.api_key_requests_per_minute,
+                    api_key_tokens_per_minute=team.api_key_tokens_per_minute,
                     requests_per_minute=team.requests_per_minute,
                     tokens_per_minute=team.tokens_per_minute,
                     estimated_tokens=0,
@@ -530,6 +546,9 @@ async def create_chat_completion(
     )
     decision = await limiter.consume(
         team_id=team.id,
+        api_key_id=team.api_key_id,
+        api_key_requests_per_minute=team.api_key_requests_per_minute,
+        api_key_tokens_per_minute=team.api_key_tokens_per_minute,
         requests_per_minute=team.requests_per_minute,
         tokens_per_minute=team.tokens_per_minute,
         estimated_tokens=rate_token_reservation,
@@ -559,6 +578,8 @@ async def create_chat_completion(
             metrics.record_budget_rejection()
         await limiter.refund_tokens(
             team_id=team.id,
+            api_key_id=team.api_key_id,
+            api_key_tokens_per_minute=team.api_key_tokens_per_minute,
             tokens=rate_token_reservation,
             tokens_per_minute=team.tokens_per_minute,
         )
@@ -566,6 +587,8 @@ async def create_chat_completion(
     except Exception:
         await limiter.refund_tokens(
             team_id=team.id,
+            api_key_id=team.api_key_id,
+            api_key_tokens_per_minute=team.api_key_tokens_per_minute,
             tokens=rate_token_reservation,
             tokens_per_minute=team.tokens_per_minute,
         )
@@ -574,6 +597,8 @@ async def create_chat_completion(
     if isinstance(reservation, ChatCompletionResponse):
         await limiter.refund_tokens(
             team_id=team.id,
+            api_key_id=team.api_key_id,
+            api_key_tokens_per_minute=team.api_key_tokens_per_minute,
             tokens=rate_token_reservation,
             tokens_per_minute=team.tokens_per_minute,
         )
@@ -629,6 +654,8 @@ async def create_chat_completion(
                 finally:
                     await limiter.refund_tokens(
                         team_id=team.id,
+                        api_key_id=team.api_key_id,
+                        api_key_tokens_per_minute=team.api_key_tokens_per_minute,
                         tokens=rate_token_reservation,
                         tokens_per_minute=team.tokens_per_minute,
                     )
@@ -688,6 +715,8 @@ async def create_chat_completion(
                 if unused_rate_reservation:
                     await limiter.refund_tokens(
                         team_id=team.id,
+                        api_key_id=team.api_key_id,
+                        api_key_tokens_per_minute=team.api_key_tokens_per_minute,
                         tokens=unused_rate_reservation,
                         tokens_per_minute=team.tokens_per_minute,
                     )
@@ -753,6 +782,8 @@ async def create_chat_completion(
         finally:
             await limiter.refund_tokens(
                 team_id=team.id,
+                api_key_id=team.api_key_id,
+                api_key_tokens_per_minute=team.api_key_tokens_per_minute,
                 tokens=rate_token_reservation,
                 tokens_per_minute=team.tokens_per_minute,
             )
@@ -805,6 +836,8 @@ async def create_chat_completion(
     if unused_rate_reservation:
         await limiter.refund_tokens(
             team_id=team.id,
+            api_key_id=team.api_key_id,
+            api_key_tokens_per_minute=team.api_key_tokens_per_minute,
             tokens=unused_rate_reservation,
             tokens_per_minute=team.tokens_per_minute,
         )
