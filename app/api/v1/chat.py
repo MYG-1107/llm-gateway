@@ -250,6 +250,43 @@ async def create_chat_completion(
             return replay
 
     routes = resolve_routes(payload, service)
+
+    # Explicitly requested choices fail clearly when forbidden. For implicit
+    # routing, remove disallowed primary/fallback candidates before pricing,
+    # route ordering, reservation, and response-cache fingerprinting.
+    explicit_provider_denied = (
+        payload.provider is not None
+        and team.allowed_providers is not None
+        and payload.provider not in team.allowed_providers
+    )
+    explicit_model_denied = (
+        payload.model is not None
+        and team.allowed_models is not None
+        and payload.model not in team.allowed_models
+    )
+    if explicit_provider_denied or explicit_model_denied:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail={
+                "error": "team_provider_policy_violation",
+                "message": "The requested provider or model is not permitted for this team.",
+            },
+        )
+
+    routes = [
+        route for route in routes
+        if (team.allowed_providers is None or route.provider in team.allowed_providers)
+        and (team.allowed_models is None or route.model in team.allowed_models)
+    ]
+    if not routes:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail={
+                "error": "team_provider_policy_violation",
+                "message": "No configured provider/model route is permitted for this team.",
+            },
+        )
+
     estimated_input_tokens = estimate_input_tokens(
         effective_payload.messages,
         additional_prompt_bytes=estimate_prompt_metadata_bytes(effective_payload),
