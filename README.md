@@ -4,7 +4,7 @@ A multi-provider LLM gateway built with FastAPI. It provides one normalized chat
 API for OpenAI, Anthropic Claude, and Ollama, with team API-key authentication, distributed
 request/token quotas, persistent usage accounting, and daily/monthly spending budgets.
 
-> **Status:** Phases 1–12 are implemented; Phase 13 adds idempotent chat requests. The gateway includes
+> **Status:** Phases 1–13 are implemented; Phase 14 adds team-scoped exact response caching. The gateway includes
 > provider adapters, team authentication, Redis quotas, budgets, provider failover, circuit breakers,
 > observability, streaming, evaluation, distributed routing, structured JSON outputs, and
 > provider-neutral tool calling.
@@ -16,6 +16,7 @@ request/token quotas, persistent usage accounting, and daily/monthly spending bu
 - Provider-neutral JSON Schema output formatting for OpenAI, Anthropic, and Ollama, including streaming.
 - Provider-neutral function tools, assistant tool-call responses, tool-result history, and streamed tool-call deltas for OpenAI, Anthropic, and Ollama.
 - Team-scoped idempotency for non-streaming chat completions, with payload conflict detection, replayed successful responses, and bounded response retention.
+- Exact provider-neutral response caching in Redis, with team isolation, configurable TTL and entry-size limits, explicit opt-out, zero-cost cache-hit accounting, and fail-open behavior when Redis caching is unavailable.
 - Tool definitions and tool-call history are included in request quota and budget estimates; the gateway never executes caller-provided functions.
 - Persisted teams and API-key records; only SHA-256 API-key digests are stored.
 - Admin-token-protected team, key, pricing, budget, and usage-report endpoints.
@@ -65,6 +66,7 @@ FastAPI Gateway
   +---- Usage and Cost Reconciliation - PostgreSQL
   |
   +---- Provider Circuit Breakers ------ Redis Lua
+  +---- Team-Scoped Response Cache ----- Redis TTL
   |
   +---- Traces -------------------------- OpenTelemetry / OTLP
   |
@@ -293,6 +295,35 @@ before it emits the first stream event; after output begins, it reports an inter
 joining partial output from different providers. Client disconnects cancel the upstream stream and
 mark the usage request failed. A stream interrupted before final usage cannot be reconciled to an
 exact provider token count; the gateway releases its reservation and records the failure.
+
+### Response caching
+
+Non-streaming chat completions with an explicit `temperature: 0` are eligible for exact-response
+caching when they do not use function tools, tool-call history, or an Idempotency-Key. Other
+sampling settings bypass the cache so stochastic generation behavior is not silently changed. The cache fingerprint includes the
+authenticated team, the complete validated request (including model, sampling and output
+parameters), the ordered provider/model routes, and the routing strategy. Redis keys are
+team-scoped; prompts and raw request bodies are not stored as cache keys.
+
+The default retention window is 300 seconds. Entries larger than
+`RESPONSE_CACHE_MAX_BYTES` (default 262144 bytes) are not stored. Configure
+`RESPONSE_CACHE_ENABLED`, `RESPONSE_CACHE_TTL_SECONDS`, and
+`RESPONSE_CACHE_MAX_BYTES` in the environment. Cache-layer read/write failures are treated as
+cache misses and do not block provider inference; the gateway still relies on its existing Redis-
+backed request limiter for request-rate enforcement.
+
+Send `Cache-Control: no-store` (or `Cache-Control: no-cache`) or
+`X-Cache-Bypass: true` to bypass both cache reads and writes for a request. The gateway returns
+`X-LLM-Gateway-Cache` with `HIT`, `MISS`, `BYPASS`, `DISABLED`, or `UNAVAILABLE`
+when the header applies. Function-tool requests are never cached because they may cause
+application-side effects.
+
+A cache hit still consumes one request-per-minute slot, but reserves no provider tokens and adds
+no provider cost or spending-budget usage. It creates a successful usage record with
+`cache_hit: true`, the tokens served, and zero actual cost. Cache-hit usage is visible through
+the team usage report; dedicated cache hit/miss/error metrics are exposed to Prometheus.
+Because cached responses may contain sensitive output, keep Redis private and use
+`Cache-Control: no-store` for sensitive or user-specific requests.
 
 ### Structured JSON outputs
 
@@ -796,7 +827,10 @@ charges.
     request admission estimates. Implemented.
 13. **Phase 13 — Idempotent chat requests:** team-scoped Idempotency-Key support, durable
     duplicate-request detection, successful response replay, conflict protection, and bounded
-    retention. In review.
+    retention. Implemented.
+14. **Phase 14 — Provider-neutral response caching:** exact request fingerprints, team-isolated
+    Redis TTL cache, opt-out controls, zero-cost usage accounting, cache metrics, and fail-open
+    inference behavior. In review.
 
 ## Security boundary
 

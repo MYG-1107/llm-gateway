@@ -72,7 +72,7 @@ jobs:
       - name: Smoke-test Python 3.13 container runtime
         if: matrix.python-version == '3.13'
         run: |
-          docker run --rm --entrypoint python llm-gateway:ci -c "import sys; assert sys.version_info[:2] == (3, 13), sys.version; import app.main; assert app.main.app.version == '0.13.0'; print('Python 3.13 container runtime smoke test passed')"
+          docker run --rm --entrypoint python llm-gateway:ci -c "import sys; assert sys.version_info[:2] == (3, 13), sys.version; import app.main; assert app.main.app.version == '0.14.0'; print('Python 3.13 container runtime smoke test passed')"
 
       - name: Validate Docker Compose configuration
         if: matrix.python-version == '3.13'
