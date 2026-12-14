@@ -4,7 +4,7 @@ A multi-provider LLM gateway built with FastAPI. It provides one normalized chat
 API for OpenAI, Anthropic Claude, and Ollama, with team API-key authentication, distributed
 request/token quotas, persistent usage accounting, and daily/monthly spending budgets.
 
-> **Status:** Phases 1–15 are implemented; Phase 16 adds model limits and team usage governance. The gateway includes
+> **Status:** Phases 1–16 are implemented; Phase 17 adds enterprise API-key governance. The gateway includes
 > provider adapters, team authentication, Redis quotas, budgets, provider failover, circuit breakers,
 > observability, streaming, evaluation, distributed routing, structured JSON outputs, and
 > provider-neutral tool calling.
@@ -20,9 +20,9 @@ request/token quotas, persistent usage accounting, and daily/monthly spending bu
 - Per-team provider and model allowlists, managed through authenticated admin endpoints and enforced across primary and fallback routes before inference.
 - Operator-managed per-model context/token ceilings and feature capabilities, combined with team-specific token ceilings and streaming/tool/structured-output/cache permissions.
 - Tool definitions and tool-call history are included in request quota and budget estimates; the gateway never executes caller-provided functions.
-- Persisted teams and API-key records; only SHA-256 API-key digests are stored.
+- Persisted teams and API-key records; only SHA-256 API-key digests are stored. API keys support scoped permissions, per-key quotas, expiry, atomic rotation, and audit history.
 - Admin-token-protected team, key, pricing, budget, and usage-report endpoints.
-- Atomic Redis Lua token buckets for per-team request/minute and token/minute limits.
+- Atomic Redis Lua token buckets enforce aggregate team quotas and independent per-API-key request/token quotas.
 - Configurable USD pricing per million input/output tokens for each provider/model.
 - Pre-inference daily and monthly budget reservations.
 - Provider-reported token usage reconciliation and reservation refunds.
@@ -61,7 +61,7 @@ FastAPI Gateway
   |
   +---- API Key Authentication -------- PostgreSQL
   |
-  +---- Per-Team Rate Limits ----------- Redis Lua
+  +---- Team + API-Key Rate Limits ----- Redis Lua
   |
   +---- Budget Reservation ------------ PostgreSQL
   |
@@ -763,8 +763,8 @@ status, and latency.
 
 ## Rate-limit and budget behaviour
 
-Each team has independent per-minute request and token buckets. Redis evaluates both buckets
-atomically. Rejected requests receive HTTP 429 and a Retry-After header.
+Each team has aggregate per-minute request/token buckets, and each API key has its own request/token
+sub-buckets. Redis evaluates both levels atomically; the team aggregate remains the hard upper bound. Rejected requests receive HTTP 429 and a Retry-After header.
 
 For a request admitted by the rate limiter, the gateway then:
 1. Resolves the selected provider and exact model.
@@ -832,6 +832,37 @@ pricing before enabling that model for client traffic.
 Never commit .env or expose provider credentials, ADMIN_API_TOKEN, or team API keys in source
 control, logs, or client-side applications.
 
+## Enterprise API-key governance
+
+API keys can be restricted independently from their parent team's policy. Supported scopes are
+`chat:completions`, `chat:stream`, `chat:tools`, and `chat:structured_outputs`. Every chat
+completion requires the base completion scope; streaming, tools, and structured JSON output also
+require their corresponding scopes. Existing keys are migrated with all four scopes to preserve
+their current behavior.
+
+Create a scoped key with optional per-key request/token quotas. Key quotas cannot exceed the
+team's current quota ceilings; the aggregate team buckets remain enforced in addition to key
+buckets:
+
+~~~bash
+curl -X POST http://localhost:8000/admin/v1/teams/TEAM_ID/api-keys \
+  -H "X-Admin-Token: $ADMIN_API_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"name":"backend-service","scopes":["chat:completions"],"requests_per_minute_limit":20,"tokens_per_minute_limit":12000}'
+~~~
+
+List safe metadata with `GET /admin/v1/teams/{team_id}/api-keys`, update policy with
+`PATCH /admin/v1/api-keys/{api_key_id}/policy`, rotate an active credential with
+`POST /admin/v1/api-keys/{api_key_id}/rotate`, or revoke it with the existing
+`DELETE /admin/v1/api-keys/{api_key_id}`. Rotation returns the replacement secret once and
+revokes the old key in the same database transaction.
+
+Read lifecycle/policy history with
+`GET /admin/v1/teams/{team_id}/api-key-audit-events`. Audit metadata never stores plaintext
+API keys, key digests, or authorization headers. The current admin-token authentication scheme
+identifies the actor as `admin_api_token`; deployments needing individual operator attribution
+should place authenticated operator identity at the administrative edge.
+
 ## Database migrations
 
 ~~~bash
@@ -842,9 +873,9 @@ alembic downgrade -1
 Migration 0002 adds team budget fields, model pricing, budget windows, and request-level usage
 records. Migration 0003 adds per-route pricing snapshots for fallback-aware cost settlement.
 Migration 0004 adds team-scoped idempotency hashes, payload fingerprints, replay expiry, and cached
-successful responses. Migration 0005 records cache-hit usage, migration 0006 adds team provider/model
-allowlists, and migration 0007 adds model capability policies plus per-team token ceilings and feature
-permissions. PostgreSQL is recommended for multi-instance concurrent budget and idempotency enforcement.
+successful responses. Migration 0005 records cache-hit usage, migration 0006 adds team provider/model allowlists,
+migration 0007 adds model capability policies and team usage ceilings, and migration 0008 adds API-key
+scopes, per-key quotas, and audit events. PostgreSQL is recommended for multi-instance concurrent budget and idempotency enforcement.
 
 ## Tests and linting
 
@@ -894,7 +925,9 @@ charges.
 15. **Phase 15 — Advanced provider governance:** per-team provider/model allowlists, admin policy
     management, and enforcement across primary and fallback route candidates. Implemented.
 16. **Phase 16 — Model limits and team usage governance:** provider/model capability policies,
-    prompt/completion/context ceilings, and team-level feature permissions. In review.
+    prompt/completion/context ceilings, and team-level feature permissions. Implemented.
+17. **Phase 17 — Enterprise API-key governance:** scoped capabilities, key-level request/token quotas,
+    rotation/expiry lifecycle, and administrative audit history. In review.
 
 ## Security boundary
 
