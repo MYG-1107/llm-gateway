@@ -306,7 +306,10 @@ class UsageBillingService:
         if (provider, model) not in candidate_pairs:
             candidate_pairs.insert(0, (provider, model))
         if any(
-            (team.allowed_providers is not None and candidate_provider not in team.allowed_providers)
+            (
+                team.allowed_providers is not None
+                and candidate_provider not in team.allowed_providers
+            )
             or (team.allowed_models is not None and candidate_model not in team.allowed_models)
             for candidate_provider, candidate_model in candidate_pairs
         ):
