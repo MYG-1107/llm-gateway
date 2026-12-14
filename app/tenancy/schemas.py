@@ -10,14 +10,26 @@ _ALLOWED_PROVIDERS = {"openai", "anthropic", "ollama"}
 
 
 def _validate_provider_allowlist(value: list[str] | None) -> list[str] | None:
-    if value is not None and (len(value) != len(set(value)) or not set(value) <= _ALLOWED_PROVIDERS):
-        raise ValueError("allowed_providers must contain unique supported providers: openai, anthropic, ollama.")
+    if value is not None and (
+        len(value) != len(set(value)) or not set(value) <= _ALLOWED_PROVIDERS
+    ):
+        raise ValueError(
+            "allowed_providers must contain unique supported providers: "
+            "openai, anthropic, ollama."
+        )
     return value
 
 
 def _validate_model_allowlist(value: list[str] | None) -> list[str] | None:
-    if value is not None and (len(value) != len(set(value)) or any(not item or item != item.strip() or len(item) > 128 for item in value)):
-        raise ValueError("allowed_models must contain unique, non-empty model IDs up to 128 characters without surrounding whitespace.")
+    invalid = value is not None and (
+        len(value) != len(set(value))
+        or any(not item or item != item.strip() or len(item) > 128 for item in value)
+    )
+    if invalid:
+        raise ValueError(
+            "allowed_models must contain unique, non-empty model IDs up to "
+            "128 characters without surrounding whitespace."
+        )
     return value
 
 
@@ -32,8 +44,15 @@ class TeamCreateRequest(BaseModel):
     allowed_providers: list[str] | None = None
     allowed_models: list[str] | None = None
 
-    _validate_providers = field_validator("allowed_providers")(_validate_provider_allowlist)
-    _validate_models = field_validator("allowed_models")(_validate_model_allowlist)
+    @field_validator("allowed_providers")
+    @classmethod
+    def validate_allowed_providers(cls, value: list[str] | None) -> list[str] | None:
+        return _validate_provider_allowlist(value)
+
+    @field_validator("allowed_models")
+    @classmethod
+    def validate_allowed_models(cls, value: list[str] | None) -> list[str] | None:
+        return _validate_model_allowlist(value)
 
 
 class TeamResponse(BaseModel):
@@ -59,8 +78,15 @@ class TeamPolicyUpdateRequest(BaseModel):
     allowed_providers: list[str] | None = None
     allowed_models: list[str] | None = None
 
-    _validate_providers = field_validator("allowed_providers")(_validate_provider_allowlist)
-    _validate_models = field_validator("allowed_models")(_validate_model_allowlist)
+    @field_validator("allowed_providers")
+    @classmethod
+    def validate_allowed_providers(cls, value: list[str] | None) -> list[str] | None:
+        return _validate_provider_allowlist(value)
+
+    @field_validator("allowed_models")
+    @classmethod
+    def validate_allowed_models(cls, value: list[str] | None) -> list[str] | None:
+        return _validate_model_allowlist(value)
 
 
 class ApiKeyCreateRequest(BaseModel):

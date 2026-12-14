@@ -16,6 +16,7 @@ from app.billing.errors import (
     IdempotencyRequestInProgress,
     ModelPricingNotConfigured,
     TeamBudgetExceeded,
+    TeamProviderPolicyViolation,
 )
 from app.billing.models import BudgetWindow, ModelPricing, UsageRecord
 from app.billing.pricing import calculate_cost
@@ -154,8 +155,10 @@ class UsageBillingService:
         key_hash: str,
         request_fingerprint: str,
         now: datetime,
+        allowed_providers: list[str] | None = None,
+        allowed_models: list[str] | None = None,
     ) -> ChatCompletionResponse | None:
-        """Return a replay or raise a conflict for an existing, unexpired key."""
+        """Return a policy-compliant replay or raise a conflict for an existing key."""
         usage = await session.scalar(
             select(UsageRecord)
             .where(
@@ -191,6 +194,14 @@ class UsageBillingService:
         if usage.request_fingerprint != request_fingerprint:
             raise IdempotencyKeyConflict()
         if usage.status == "succeeded" and usage.response_payload is not None:
+            if (
+                allowed_providers is not None
+                and usage.provider not in allowed_providers
+            ) or (
+                allowed_models is not None
+                and usage.model not in allowed_models
+            ):
+                raise TeamProviderPolicyViolation()
             return ChatCompletionResponse.model_validate(usage.response_payload)
         raise IdempotencyKeyAlreadyUsed()
 
@@ -204,7 +215,7 @@ class UsageBillingService:
     ) -> ChatCompletionResponse | None:
         """Check a key before rate limiting; successful duplicates replay without spend."""
         now = datetime.now(timezone.utc)
-        await session.scalar(
+        team = await session.scalar(
             select(Team).where(Team.id == team_id).with_for_update()
         )
         try:
@@ -224,6 +235,8 @@ class UsageBillingService:
                 key_hash=key_hash,
                 request_fingerprint=request_fingerprint,
                 now=now,
+                allowed_providers=team.allowed_providers if team is not None else None,
+                allowed_models=team.allowed_models if team is not None else None,
             )
             await session.commit()
             return replay
@@ -279,6 +292,8 @@ class UsageBillingService:
                     key_hash=idempotency_key_hash,
                     request_fingerprint=request_fingerprint,
                     now=now,
+                    allowed_providers=team.allowed_providers,
+                    allowed_models=team.allowed_models,
                 )
             except BillingError:
                 await session.rollback()
@@ -290,6 +305,12 @@ class UsageBillingService:
         candidate_pairs = list(dict.fromkeys(routing_candidates or [(provider, model)]))
         if (provider, model) not in candidate_pairs:
             candidate_pairs.insert(0, (provider, model))
+        if any(
+            (team.allowed_providers is not None and candidate_provider not in team.allowed_providers)
+            or (team.allowed_models is not None and candidate_model not in team.allowed_models)
+            for candidate_provider, candidate_model in candidate_pairs
+        ):
+            raise TeamProviderPolicyViolation()
 
         price_snapshots: list[dict[str, str]] = []
         candidate_costs: list[Decimal] = []
