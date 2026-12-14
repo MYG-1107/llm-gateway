@@ -158,10 +158,10 @@ def create_app(
     is_production = app_settings.app_env.strip().lower() == "production"
     application = FastAPI(
         title=app_settings.app_name,
-        version="0.11.0",
+        version="0.12.0",
         description=(
-            "A multi-provider LLM gateway with structured outputs, budgets, routing, "
-            "resilience, and observability."
+            "A multi-provider LLM gateway with tool calling, structured outputs, budgets, "
+            "routing, resilience, and observability."
         ),
         docs_url=None if is_production else "/docs",
         redoc_url=None if is_production else "/redoc",

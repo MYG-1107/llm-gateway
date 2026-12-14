@@ -22,10 +22,108 @@ from app.schemas import (
     ChatCompletionResponse,
     CompletionChoice,
     CompletionChoiceMessage,
+    MessageToolCall,
+    MessageToolCallFunction,
+    NamedToolChoice,
     TokenUsage,
+    ToolCallDelta,
+    ToolCallDeltaFunction,
 )
 
 logger = logging.getLogger(__name__)
+
+
+def _parse_tool_arguments(arguments: str) -> dict[str, Any]:
+    try:
+        parsed = json.loads(arguments)
+    except (TypeError, json.JSONDecodeError) as exc:
+        raise ProviderRequestError() from exc
+    if not isinstance(parsed, dict):
+        raise ProviderRequestError()
+    return parsed
+
+
+def _ollama_messages(request: ChatCompletionRequest) -> list[dict[str, Any]]:
+    """Map portable tool history to Ollama's function arguments/tool_name message shape."""
+    tool_names: dict[str, str] = {}
+    messages: list[dict[str, Any]] = []
+    for item in request.messages:
+        if item.role == "assistant" and item.tool_calls:
+            calls = []
+            for call in item.tool_calls:
+                tool_names[call.id] = call.function.name
+                calls.append(
+                    {
+                        "function": {
+                            "name": call.function.name,
+                            "arguments": _parse_tool_arguments(call.function.arguments),
+                        }
+                    }
+                )
+            messages.append(
+                {
+                    "role": "assistant",
+                    "content": item.content or "",
+                    "tool_calls": calls,
+                }
+            )
+        elif item.role == "tool":
+            tool_message: dict[str, Any] = {
+                "role": "tool",
+                "content": item.content or "",
+            }
+            tool_name = item.name or tool_names.get(item.tool_call_id or "")
+            if tool_name:
+                tool_message["tool_name"] = tool_name
+            messages.append(tool_message)
+        else:
+            messages.append(
+                {
+                    key: value
+                    for key, value in item.model_dump(exclude_none=True).items()
+                    if key not in {"tool_call_id", "name"}
+                }
+            )
+    return messages
+
+
+def _normalized_tool_calls(calls: Any) -> list[MessageToolCall] | None:
+    if not calls:
+        return None
+    normalized: list[MessageToolCall] = []
+    for item in calls:
+        function = (
+            item.get("function")
+            if isinstance(item, dict)
+            else getattr(item, "function", None)
+        )
+        if isinstance(function, dict):
+            name = function.get("name")
+            arguments = function.get("arguments", {})
+        else:
+            name = getattr(function, "name", None)
+            arguments = getattr(function, "arguments", {})
+        if not name:
+            continue
+        if isinstance(arguments, str):
+            arguments_text = arguments
+        else:
+            arguments_text = json.dumps(arguments, separators=(",", ":"), ensure_ascii=False)
+        call_id = (
+            item.get("id") if isinstance(item, dict) else getattr(item, "id", None)
+        ) or "call_" + uuid4().hex
+        normalized.append(
+            MessageToolCall(
+                id=call_id,
+                type="function",
+                function=MessageToolCallFunction(name=name, arguments=arguments_text),
+            )
+        )
+    return normalized or None
+
+
+def _tool_choice_is_unsupported(request: ChatCompletionRequest) -> bool:
+    return request.tool_choice == "required" or isinstance(request.tool_choice, NamedToolChoice)
 
 
 class OllamaProvider:
@@ -54,14 +152,13 @@ class OllamaProvider:
             )
         return self._client
 
-    async def complete(self, request: ChatCompletionRequest) -> ChatCompletionResponse:
+    def _payload(self, request: ChatCompletionRequest, *, stream: bool) -> dict[str, Any]:
+        if _tool_choice_is_unsupported(request):
+            raise ProviderRequestError()
         payload: dict[str, Any] = {
             "model": request.model or self.default_model,
-            "messages": [
-                {"role": item.role, "content": item.content}
-                for item in request.messages
-            ],
-            "stream": False,
+            "messages": _ollama_messages(request),
+            "stream": stream,
         }
         options: dict[str, Any] = {}
         if request.temperature is not None:
@@ -70,10 +167,16 @@ class OllamaProvider:
             options["num_predict"] = request.max_tokens
         if options:
             payload["options"] = options
-
         if request.response_format is not None:
             payload["format"] = request.response_format.json_schema.schema_definition
+        if request.tools and request.tool_choice != "none":
+            payload["tools"] = [
+                tool.model_dump(exclude_none=True) for tool in request.tools
+            ]
+        return payload
 
+    async def complete(self, request: ChatCompletionRequest) -> ChatCompletionResponse:
+        payload = self._payload(request, stream=False)
         try:
             response = await self._get_client().post("/api/chat", json=payload)
             response.raise_for_status()
@@ -104,19 +207,23 @@ class OllamaProvider:
         except (AttributeError, TypeError, ValueError):
             created = int(datetime.now(timezone.utc).timestamp())
 
+        tool_calls = _normalized_tool_calls(message.get("tool_calls"))
         prompt_tokens = int(data.get("prompt_eval_count") or 0)
         completion_tokens = int(data.get("eval_count") or 0)
         return ChatCompletionResponse(
-            id=f"ollama-{uuid4().hex}",
+            id="ollama-" + uuid4().hex,
             created=created,
             model=data.get("model") or payload["model"],
             choices=[
                 CompletionChoice(
                     index=0,
                     message=CompletionChoiceMessage(
-                        content=message.get("content"),
+                        content=message.get("content") or None,
+                        tool_calls=tool_calls,
                     ),
-                    finish_reason=data.get("done_reason") or "stop",
+                    finish_reason=(
+                        "tool_calls" if tool_calls else data.get("done_reason") or "stop"
+                    ),
                 )
             ],
             usage=TokenUsage(
@@ -130,27 +237,10 @@ class OllamaProvider:
         self,
         request: ChatCompletionRequest,
     ) -> AsyncIterator[ProviderStreamChunk]:
-        """Stream Ollama newline-delimited chat events and final token accounting."""
-        model = request.model or self.default_model
-        payload: dict[str, Any] = {
-            "model": model,
-            "messages": [
-                {"role": item.role, "content": item.content}
-                for item in request.messages
-            ],
-            "stream": True,
-        }
-        options: dict[str, Any] = {}
-        if request.temperature is not None:
-            options["temperature"] = request.temperature
-        if request.max_tokens is not None:
-            options["num_predict"] = request.max_tokens
-        if options:
-            payload["options"] = options
-
-        if request.response_format is not None:
-            payload["format"] = request.response_format.json_schema.schema_definition
-
+        """Stream Ollama text and function calls, then emit final usage."""
+        payload = self._payload(request, stream=True)
+        seen_tool_signatures: set[str] = set()
+        has_tool_calls = False
         try:
             async with self._get_client().stream(
                 "POST",
@@ -165,6 +255,36 @@ class OllamaProvider:
                     message = data.get("message") or {}
                     content = message.get("content")
                     done = bool(data.get("done"))
+                    tool_calls = None
+                    raw_calls = message.get("tool_calls") or []
+                    if raw_calls:
+                        tool_calls = []
+                        for index, raw_call in enumerate(raw_calls):
+                            function = raw_call.get("function") or {}
+                            signature = json.dumps(
+                                function,
+                                sort_keys=True,
+                                separators=(",", ":"),
+                                ensure_ascii=False,
+                            )
+                            if signature in seen_tool_signatures:
+                                continue
+                            seen_tool_signatures.add(signature)
+                            has_tool_calls = True
+                            normalized = _normalized_tool_calls([raw_call])
+                            if normalized:
+                                call = normalized[0]
+                                tool_calls.append(
+                                    ToolCallDelta(
+                                        index=index,
+                                        id=call.id,
+                                        type="function",
+                                        function=ToolCallDeltaFunction(
+                                            name=call.function.name,
+                                            arguments=call.function.arguments,
+                                        ),
+                                    )
+                                )
                     usage = None
                     if done:
                         prompt_tokens = int(data.get("prompt_eval_count") or 0)
@@ -174,14 +294,19 @@ class OllamaProvider:
                             completion_tokens=completion_tokens,
                             total_tokens=prompt_tokens + completion_tokens,
                         )
-                    if content or done:
+                    if content or done or tool_calls:
                         yield ProviderStreamChunk(
                             content=content or None,
-                            finish_reason=(data.get("done_reason") or "stop") if done else None,
+                            tool_calls=tool_calls or None,
+                            finish_reason=(
+                                "tool_calls"
+                                if has_tool_calls
+                                else data.get("done_reason") or "stop"
+                            ) if done else None,
                             usage=usage,
                             response_id=None,
                             created=None,
-                            model=data.get("model") or model,
+                            model=data.get("model") or payload["model"],
                         )
         except httpx.TimeoutException as exc:
             logger.warning("Ollama streaming request timed out")

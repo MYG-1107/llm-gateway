@@ -28,10 +28,46 @@ from app.schemas import (
     ChatCompletionResponse,
     CompletionChoice,
     CompletionChoiceMessage,
+    MessageToolCall,
+    MessageToolCallFunction,
     TokenUsage,
+    ToolCallDelta,
+    ToolCallDeltaFunction,
 )
 
 logger = logging.getLogger(__name__)
+
+
+def _message_payload(request: ChatCompletionRequest) -> list[dict[str, Any]]:
+    return [message.model_dump(exclude_none=True) for message in request.messages]
+
+
+def _tool_choice_payload(request: ChatCompletionRequest) -> Any:
+    choice = request.tool_choice
+    if choice is None or isinstance(choice, str):
+        return choice
+    return choice.model_dump(exclude_none=True)
+
+
+def _normalized_tool_calls(calls: Any) -> list[MessageToolCall] | None:
+    if not calls:
+        return None
+    normalized: list[MessageToolCall] = []
+    for call in calls:
+        function = getattr(call, "function", None)
+        name = getattr(function, "name", None)
+        arguments = getattr(function, "arguments", None)
+        call_id = getattr(call, "id", None)
+        if not call_id or not name or arguments is None:
+            continue
+        normalized.append(
+            MessageToolCall(
+                id=call_id,
+                type="function",
+                function=MessageToolCallFunction(name=name, arguments=arguments),
+            )
+        )
+    return normalized or None
 
 
 class OpenAIProvider:
@@ -60,7 +96,6 @@ class OpenAIProvider:
             options: dict[str, Any] = {
                 "api_key": self._api_key,
                 "timeout": self._timeout,
-                # Keep retry ownership in the gateway as resilience policies are added.
                 "max_retries": 0,
             }
             if self._base_url:
@@ -73,27 +108,29 @@ class OpenAIProvider:
 
         return self._client
 
-    async def complete(self, request: ChatCompletionRequest) -> ChatCompletionResponse:
-        client = self._get_client()
+    def _payload(self, request: ChatCompletionRequest) -> dict[str, Any]:
         model = request.model or self._default_model
-        payload: dict[str, Any] = {
-            "model": model,
-            "messages": [
-                {"role": message.role, "content": message.content}
-                for message in request.messages
-            ],
-        }
+        payload: dict[str, Any] = {"model": model, "messages": _message_payload(request)}
         if request.temperature is not None:
             payload["temperature"] = request.temperature
         if request.max_tokens is not None:
             payload["max_tokens"] = request.max_tokens
-
         if request.response_format is not None:
             payload["response_format"] = request.response_format.model_dump(
                 by_alias=True,
                 exclude_none=True,
             )
+        if request.tools is not None:
+            payload["tools"] = [
+                tool.model_dump(exclude_none=True) for tool in request.tools
+            ]
+        if request.tool_choice is not None:
+            payload["tool_choice"] = _tool_choice_payload(request)
+        return payload
 
+    async def complete(self, request: ChatCompletionRequest) -> ChatCompletionResponse:
+        client = self._get_client()
+        payload = self._payload(request)
         try:
             completion = await client.chat.completions.create(**payload)
         except AuthenticationError as exc:
@@ -131,6 +168,9 @@ class OpenAIProvider:
                     message=CompletionChoiceMessage(
                         role="assistant",
                         content=choice.message.content,
+                        tool_calls=_normalized_tool_calls(
+                            getattr(choice.message, "tool_calls", None)
+                        ),
                     ),
                     finish_reason=choice.finish_reason,
                 )
@@ -147,27 +187,9 @@ class OpenAIProvider:
         self,
         request: ChatCompletionRequest,
     ) -> AsyncIterator[ProviderStreamChunk]:
-        """Stream OpenAI deltas and request the final provider-reported usage chunk."""
+        """Stream text and incremental function-call fragments from OpenAI."""
         client = self._get_client()
-        model = request.model or self._default_model
-        payload: dict[str, Any] = {
-            "model": model,
-            "messages": [
-                {"role": message.role, "content": message.content}
-                for message in request.messages
-            ],
-        }
-        if request.temperature is not None:
-            payload["temperature"] = request.temperature
-        if request.max_tokens is not None:
-            payload["max_tokens"] = request.max_tokens
-
-        if request.response_format is not None:
-            payload["response_format"] = request.response_format.model_dump(
-                by_alias=True,
-                exclude_none=True,
-            )
-
+        payload = self._payload(request)
         stream = None
         try:
             stream = await client.chat.completions.create(
@@ -189,14 +211,41 @@ class OpenAIProvider:
                 finish_reason = (
                     getattr(choice, "finish_reason", None) if choice is not None else None
                 )
-                if content is not None or finish_reason is not None or usage is not None:
+                raw_calls = getattr(delta, "tool_calls", None) if delta is not None else None
+                tool_calls = None
+                if raw_calls:
+                    tool_calls = []
+                    for call in raw_calls:
+                        function = getattr(call, "function", None)
+                        tool_calls.append(
+                            ToolCallDelta(
+                                index=getattr(call, "index", 0),
+                                id=getattr(call, "id", None),
+                                type=getattr(call, "type", None),
+                                function=(
+                                    ToolCallDeltaFunction(
+                                        name=getattr(function, "name", None),
+                                        arguments=getattr(function, "arguments", None),
+                                    )
+                                    if function is not None
+                                    else None
+                                ),
+                            )
+                        )
+                if (
+                    content is not None
+                    or tool_calls
+                    or finish_reason is not None
+                    or usage is not None
+                ):
                     yield ProviderStreamChunk(
                         content=content,
+                        tool_calls=tool_calls,
                         finish_reason=finish_reason,
                         usage=usage,
                         response_id=getattr(chunk, "id", None),
                         created=getattr(chunk, "created", None),
-                        model=getattr(chunk, "model", None) or model,
+                        model=getattr(chunk, "model", None) or payload["model"],
                     )
         except AuthenticationError as exc:
             logger.warning("OpenAI authentication failed")

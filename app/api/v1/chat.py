@@ -38,11 +38,39 @@ def estimate_response_format_bytes(payload: ChatCompletionRequest) -> int:
     return len(serialized.encode("utf-8"))
 
 
+def estimate_tool_bytes(payload: ChatCompletionRequest) -> int:
+    """Count function definitions and selection metadata in pre-call admission estimates."""
+    if payload.tools is None and payload.tool_choice is None:
+        return 0
+    tool_payload: dict = {}
+    if payload.tools is not None:
+        tool_payload["tools"] = [
+            tool.model_dump(exclude_none=True) for tool in payload.tools
+        ]
+    if payload.tool_choice is not None:
+        tool_payload["tool_choice"] = (
+            payload.tool_choice
+            if isinstance(payload.tool_choice, str)
+            else payload.tool_choice.model_dump(exclude_none=True)
+        )
+    serialized = json.dumps(
+        tool_payload,
+        separators=(",", ":"),
+        ensure_ascii=False,
+    )
+    return len(serialized.encode("utf-8"))
+
+
+def estimate_prompt_metadata_bytes(payload: ChatCompletionRequest) -> int:
+    """Count structured-output and function-tool schemas sent alongside chat history."""
+    return estimate_response_format_bytes(payload) + estimate_tool_bytes(payload)
+
+
 def estimate_reserved_tokens(payload: ChatCompletionRequest, default_max_tokens: int) -> int:
-    """Reserve prompt/schema bytes plus the output-token ceiling for RPM/TPM."""
+    """Reserve prompt/schema/tool bytes plus the output-token ceiling for RPM/TPM."""
     estimated_input = estimate_input_tokens(
         payload.messages,
-        additional_prompt_bytes=estimate_response_format_bytes(payload),
+        additional_prompt_bytes=estimate_prompt_metadata_bytes(payload),
     )
     return estimated_input + (payload.max_tokens or default_max_tokens)
 
@@ -139,7 +167,7 @@ async def create_chat_completion(
 
     estimated_input_tokens = estimate_input_tokens(
         effective_payload.messages,
-        additional_prompt_bytes=estimate_response_format_bytes(effective_payload),
+        additional_prompt_bytes=estimate_prompt_metadata_bytes(effective_payload),
     )
     try:
         route_costs = None
@@ -245,6 +273,15 @@ async def create_chat_completion(
 
                     if event.content:
                         yield encode_chunk(delta={"content": event.content})
+                    if event.tool_calls:
+                        yield encode_chunk(
+                            delta={
+                                "tool_calls": [
+                                    call.model_dump(exclude_none=True)
+                                    for call in event.tool_calls
+                                ]
+                            }
+                        )
                     if event.finish_reason is not None:
                         yield encode_chunk(finish_reason=event.finish_reason)
                     if event.usage is not None:
