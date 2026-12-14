@@ -841,7 +841,10 @@ alembic downgrade -1
 
 Migration 0002 adds team budget fields, model pricing, budget windows, and request-level usage
 records. Migration 0003 adds per-route pricing snapshots for fallback-aware cost settlement.
-Migration 0004 adds team-scoped idempotency hashes, payload fingerprints, replay expiry, and cached successful responses to usage records. PostgreSQL is recommended for multi-instance concurrent budget and idempotency enforcement.
+Migration 0004 adds team-scoped idempotency hashes, payload fingerprints, replay expiry, and cached
+successful responses. Migration 0005 records cache-hit usage, migration 0006 adds team provider/model
+allowlists, and migration 0007 adds model capability policies plus per-team token ceilings and feature
+permissions. PostgreSQL is recommended for multi-instance concurrent budget and idempotency enforcement.
 
 ## Tests and linting
 
