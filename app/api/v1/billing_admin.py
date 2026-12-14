@@ -9,10 +9,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.v1.admin import verify_admin_token
 from app.api.v1.dependencies import get_db_session
-from app.billing.models import ModelPricing, UsageRecord
+from app.billing.models import ModelPolicy, ModelPricing, UsageRecord
 from app.billing.schemas import (
     ModelPricingResponse,
     ModelPricingUpsertRequest,
+    ModelPolicyResponse,
+    ModelPolicyUpsertRequest,
     TeamBudgetResponse,
     TeamBudgetUpdateRequest,
     TeamUsageReport,
@@ -102,6 +104,66 @@ async def update_team_budgets(
         monthly_budget_usd=team.monthly_budget_usd,
     )
 
+
+
+
+@router.put("/model-policies", response_model=ModelPolicyResponse)
+async def upsert_model_policy(
+    payload: ModelPolicyUpsertRequest,
+    session: AsyncSession = Depends(get_db_session),
+) -> ModelPolicy:
+    """Create or replace the capability/limit policy for a provider model."""
+    policy = await session.scalar(
+        select(ModelPolicy)
+        .where(
+            ModelPolicy.provider == payload.provider,
+            ModelPolicy.model == payload.model,
+        )
+        .with_for_update()
+    )
+    values = payload.model_dump()
+    if policy is None:
+        policy = ModelPolicy(**values)
+        session.add(policy)
+    else:
+        for field, value in values.items():
+            setattr(policy, field, value)
+        policy.updated_at = datetime.now(timezone.utc)
+    await session.commit()
+    await session.refresh(policy)
+    return policy
+
+
+@router.get("/model-policies", response_model=list[ModelPolicyResponse])
+async def list_model_policies(
+    session: AsyncSession = Depends(get_db_session),
+) -> list[ModelPolicy]:
+    """List all explicit provider/model capabilities and request limits."""
+    result = await session.scalars(
+        select(ModelPolicy).order_by(ModelPolicy.provider, ModelPolicy.model)
+    )
+    return list(result.all())
+
+
+@router.get(
+    "/model-policies/{provider}/{model}",
+    response_model=ModelPolicyResponse,
+)
+async def get_model_policy(
+    provider: str,
+    model: str,
+    session: AsyncSession = Depends(get_db_session),
+) -> ModelPolicy:
+    """Return one configured provider/model policy."""
+    policy = await session.scalar(
+        select(ModelPolicy).where(
+            ModelPolicy.provider == provider,
+            ModelPolicy.model == model,
+        )
+    )
+    if policy is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Model policy not found.")
+    return policy
 
 @router.get(
     "/teams/{team_id}/usage",

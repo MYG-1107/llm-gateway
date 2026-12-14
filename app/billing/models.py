@@ -44,6 +44,29 @@ class ModelPricing(Base):
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
 
 
+class ModelPolicy(Base):
+    """Operator-managed capability and request-limit policy for one provider model."""
+
+    __tablename__ = "model_policies"
+    __table_args__ = (
+        UniqueConstraint("provider", "model", name="uq_model_policy_provider_model"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid4()))
+    provider: Mapped[str] = mapped_column(String(24), nullable=False)
+    model: Mapped[str] = mapped_column(String(160), nullable=False)
+    is_enabled: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    max_context_tokens: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    max_prompt_tokens: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    max_completion_tokens: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    supports_streaming: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    supports_tool_calling: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    supports_structured_outputs: Mapped[bool] = mapped_column(
+        Boolean, default=True, nullable=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
+
+
 class BudgetWindow(Base):
     __tablename__ = "budget_windows"
     __table_args__ = (

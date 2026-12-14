@@ -32,6 +32,38 @@ class ModelPricingResponse(BaseModel):
     updated_at: datetime
 
 
+class ModelPolicyUpsertRequest(BaseModel):
+    """Complete operator policy for one provider/model combination."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    provider: ProviderName
+    model: str = Field(min_length=1, max_length=160)
+    is_enabled: bool = True
+    max_context_tokens: int | None = Field(default=None, ge=1, le=2000000)
+    max_prompt_tokens: int | None = Field(default=None, ge=1, le=2000000)
+    max_completion_tokens: int | None = Field(default=None, ge=1, le=2000000)
+    supports_streaming: bool = True
+    supports_tool_calling: bool = True
+    supports_structured_outputs: bool = True
+
+
+class ModelPolicyResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: str
+    provider: str
+    model: str
+    is_enabled: bool
+    max_context_tokens: int | None
+    max_prompt_tokens: int | None
+    max_completion_tokens: int | None
+    supports_streaming: bool
+    supports_tool_calling: bool
+    supports_structured_outputs: bool
+    updated_at: datetime
+
+
 class UsageRecordResponse(BaseModel):
     id: str
     request_id: str

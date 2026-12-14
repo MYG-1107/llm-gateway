@@ -43,6 +43,13 @@ class TeamCreateRequest(BaseModel):
     monthly_budget_usd: Decimal | None = Field(default=None, ge=0, max_digits=14, decimal_places=6)
     allowed_providers: list[str] | None = None
     allowed_models: list[str] | None = None
+    max_prompt_tokens: int | None = Field(default=None, ge=1, le=2000000)
+    max_completion_tokens: int | None = Field(default=None, ge=1, le=2000000)
+    max_context_tokens: int | None = Field(default=None, ge=1, le=2000000)
+    allow_streaming: bool = True
+    allow_tool_calling: bool = True
+    allow_structured_outputs: bool = True
+    allow_response_cache: bool = True
 
     @field_validator("allowed_providers")
     @classmethod
@@ -67,6 +74,13 @@ class TeamResponse(BaseModel):
     monthly_budget_usd: Decimal | None
     allowed_providers: list[str] | None = None
     allowed_models: list[str] | None = None
+    max_prompt_tokens: int | None = None
+    max_completion_tokens: int | None = None
+    max_context_tokens: int | None = None
+    allow_streaming: bool = True
+    allow_tool_calling: bool = True
+    allow_structured_outputs: bool = True
+    allow_response_cache: bool = True
     created_at: datetime
 
 
@@ -87,6 +101,20 @@ class TeamPolicyUpdateRequest(BaseModel):
     @classmethod
     def validate_allowed_models(cls, value: list[str] | None) -> list[str] | None:
         return _validate_model_allowlist(value)
+
+
+class TeamUsagePolicyUpdateRequest(BaseModel):
+    """Partial team usage/feature policy update; null token limits clear that limit."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    max_prompt_tokens: int | None = Field(default=None, ge=1, le=2000000)
+    max_completion_tokens: int | None = Field(default=None, ge=1, le=2000000)
+    max_context_tokens: int | None = Field(default=None, ge=1, le=2000000)
+    allow_streaming: bool | None = None
+    allow_tool_calling: bool | None = None
+    allow_structured_outputs: bool | None = None
+    allow_response_cache: bool | None = None
 
 
 class ApiKeyCreateRequest(BaseModel):
