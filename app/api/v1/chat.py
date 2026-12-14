@@ -306,6 +306,8 @@ async def create_chat_completion(
             team_id=team.id,
             key_hash=idempotency_key_hash,
             request_fingerprint=request_fingerprint,
+            requires_tool_calling=requires_tool_calling,
+            requires_structured_outputs=requires_structured_outputs,
         )
         if replay is not None:
             response.headers["Idempotency-Replayed"] = "true"
@@ -542,6 +544,9 @@ async def create_chat_completion(
             routing_candidates=[(route.provider, route.model) for route in routes],
             idempotency_key_hash=idempotency_key_hash,
             request_fingerprint=request_fingerprint,
+            requires_tool_calling=requires_tool_calling,
+            requires_structured_outputs=requires_structured_outputs,
+            requires_streaming=effective_payload.stream,
         )
     except BillingError as exc:
         if getattr(exc, "error_code", None) == "team_budget_exceeded":
