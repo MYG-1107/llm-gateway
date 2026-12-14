@@ -77,6 +77,12 @@ class UsageRecord(Base):
     __table_args__ = (
         Index("ix_usage_records_team_created", "team_id", "created_at"),
         Index("ix_usage_records_provider_model", "provider", "model"),
+        Index(
+            "uq_usage_records_team_idempotency_key",
+            "team_id",
+            "idempotency_key_hash",
+            unique=True,
+        ),
     )
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid4()))
@@ -114,3 +120,10 @@ class UsageRecord(Base):
     route_pricing_snapshot: Mapped[list[dict] | None] = mapped_column(
         JSON, nullable=True, default=list
     )
+    idempotency_key_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    request_fingerprint: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    idempotency_expires_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True),
+        nullable=True,
+    )
+    response_payload: Mapped[dict | None] = mapped_column(JSON, nullable=True)

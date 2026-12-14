@@ -158,10 +158,10 @@ def create_app(
     is_production = app_settings.app_env.strip().lower() == "production"
     application = FastAPI(
         title=app_settings.app_name,
-        version="0.12.0",
+        version="0.13.0",
         description=(
-            "A multi-provider LLM gateway with tool calling, structured outputs, budgets, "
-            "routing, resilience, and observability."
+            "A multi-provider LLM gateway with idempotent requests, tool calling, structured "
+            "outputs, budgets, routing, resilience, and observability."
         ),
         docs_url=None if is_production else "/docs",
         redoc_url=None if is_production else "/redoc",
@@ -177,7 +177,8 @@ def create_app(
     application.state.gateway_metrics = gateway_metrics
     application.state.tracer_provider = tracer_provider
     application.state.billing_service = UsageBillingService(
-        reservation_ttl_seconds=app_settings.budget_reservation_ttl_seconds
+        reservation_ttl_seconds=app_settings.budget_reservation_ttl_seconds,
+        idempotency_ttl_seconds=app_settings.idempotency_ttl_seconds,
     )
 
     @application.exception_handler(ProviderError)

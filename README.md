@@ -4,8 +4,8 @@ A multi-provider LLM gateway built with FastAPI. It provides one normalized chat
 API for OpenAI, Anthropic Claude, and Ollama, with team API-key authentication, distributed
 request/token quotas, persistent usage accounting, and daily/monthly spending budgets.
 
-> **Status:** Phases 1–11 are implemented; Phase 12 is in review. The gateway includes provider
-> adapters, team authentication, Redis quotas, budgets, provider failover, circuit breakers,
+> **Status:** Phases 1–12 are implemented; Phase 13 adds idempotent chat requests. The gateway includes
+> provider adapters, team authentication, Redis quotas, budgets, provider failover, circuit breakers,
 > observability, streaming, evaluation, distributed routing, structured JSON outputs, and
 > provider-neutral tool calling.
 
@@ -15,6 +15,7 @@ request/token quotas, persistent usage accounting, and daily/monthly spending bu
 - Normalized chat-completions endpoint with OpenAI-compatible Server-Sent Events (SSE) streaming.
 - Provider-neutral JSON Schema output formatting for OpenAI, Anthropic, and Ollama, including streaming.
 - Provider-neutral function tools, assistant tool-call responses, tool-result history, and streamed tool-call deltas for OpenAI, Anthropic, and Ollama.
+- Team-scoped idempotency for non-streaming chat completions, with payload conflict detection, replayed successful responses, and bounded response retention.
 - Tool definitions and tool-call history are included in request quota and budget estimates; the gateway never executes caller-provided functions.
 - Persisted teams and API-key records; only SHA-256 API-key digests are stored.
 - Admin-token-protected team, key, pricing, budget, and usage-report endpoints.
@@ -343,6 +344,40 @@ For provider-specific model availability and schema keyword limitations, see the
 [Anthropic structured outputs guide](https://platform.claude.com/docs/en/build-with-claude/structured-outputs),
 and [Ollama API documentation](https://github.com/ollama/ollama/blob/main/docs/api.md).
 
+
+## Idempotent chat requests
+
+For non-streaming `POST /v1/chat/completions` requests, clients may supply an
+`Idempotency-Key` header to make retries safe:
+
+~~~bash
+curl http://localhost:8000/v1/chat/completions \
+  -H "Authorization: Bearer $TEAM_API_KEY" \
+  -H "Content-Type: application/json" \
+  -H "Idempotency-Key: order-8f4e5c-model-response" \
+  -d '{"messages":[{"role":"user","content":"Summarize this report."}],"max_tokens":256}'
+~~~
+
+The key is scoped to the authenticated team. Repeating the same key with the same validated
+request payload replays the original successful JSON response and returns
+`Idempotency-Replayed: true`; a replay found before admission does not call a provider or create
+another usage/budget reservation. A duplicate that races an in-flight request may still count
+against requests/minute; any duplicate token reservation is refunded. A different payload with the same unexpired key returns HTTP 409.
+A concurrent duplicate whose original request is still pending also returns HTTP 409.
+
+A key associated with a failed or expired in-flight reservation is not automatically re-executed.
+Use a new key for a deliberate new attempt. This prevents a retry from silently making a second
+provider call when the outcome of the first attempt may be uncertain. After the idempotency
+retention window, the key can be used again.
+
+The default retention window is 24 hours and is configurable with
+`IDEMPOTENCY_TTL_SECONDS` (60–604800 seconds). Successful responses are stored in the usage
+database for replay during that window. The raw key and request body are not stored: only a
+SHA-256 key hash and a canonical request fingerprint are persisted. Expired replay payloads and
+key hashes are removed opportunistically during subsequent requests for the team.
+
+Idempotency keys are limited to 255 visible ASCII characters. Idempotency is not currently
+supported for streaming requests; sending the header with `stream: true` returns HTTP 400.
 
 ### Function and tool calling
 
@@ -673,6 +708,7 @@ pricing before enabling that model for client traffic.
 |---|---|---|
 | DEFAULT_PROVIDER | openai | Default LLM provider |
 | DEFAULT_COMPLETION_MAX_TOKENS | 1024 | Completion ceiling and reservation |
+| IDEMPOTENCY_TTL_SECONDS | 86400 | Team-scoped successful response replay window (60–604800 seconds) |
 | PROVIDER_TIMEOUT_SECONDS | 30 | Provider request timeout |
 | OTEL_SERVICE_NAME | llm-gateway | OpenTelemetry service resource name |
 | OTEL_EXPORTER_OTLP_ENDPOINT | unset | Optional OTLP/HTTP traces endpoint |
@@ -717,7 +753,7 @@ alembic downgrade -1
 
 Migration 0002 adds team budget fields, model pricing, budget windows, and request-level usage
 records. Migration 0003 adds per-route pricing snapshots for fallback-aware cost settlement.
-PostgreSQL is recommended for multi-instance concurrent budget enforcement.
+Migration 0004 adds team-scoped idempotency hashes, payload fingerprints, replay expiry, and cached successful responses to usage records. PostgreSQL is recommended for multi-instance concurrent budget and idempotency enforcement.
 
 ## Tests and linting
 
@@ -757,7 +793,10 @@ charges.
     token reservations. Implemented.
 12. **Phase 12 — Provider-neutral tool calling:** portable function schemas, provider-native
     tool-call/result history, normalized non-streaming and streaming tool calls, and tool-aware
-    request admission estimates. In review.
+    request admission estimates. Implemented.
+13. **Phase 13 — Idempotent chat requests:** team-scoped Idempotency-Key support, durable
+    duplicate-request detection, successful response replay, conflict protection, and bounded
+    retention. In review.
 
 ## Security boundary
 
