@@ -11,8 +11,12 @@ permissions:
 
 jobs:
   quality:
-    name: Lint, audit, test, and build
+    name: Lint, audit, test, and build (Python ${{ matrix.python-version }})
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.11", "3.13"]
     services:
       redis:
         image: redis:7-alpine
@@ -32,7 +36,7 @@ jobs:
       - name: Set up Python
         uses: actions/setup-python@v7
         with:
-          python-version: "3.11"
+          python-version: ${{ matrix.python-version }}
           cache: pip
           cache-dependency-path: |
             pyproject.toml
@@ -42,7 +46,7 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           python -m pip install -e ".[dev]"
-          python -m pip install --upgrade "setuptools>=84.1.0"
+          python -m pip install --upgrade "setuptools>=84.2.1"
 
       - name: Run Ruff
         run: python -m ruff check .
@@ -62,9 +66,16 @@ jobs:
         run: python -m pytest --cov=app --cov-report=term-missing
 
       - name: Build production container
+        if: matrix.python-version == '3.13'
         run: docker build --tag llm-gateway:ci .
 
+      - name: Smoke-test Python 3.13 container runtime
+        if: matrix.python-version == '3.13'
+        run: |
+          docker run --rm --entrypoint python llm-gateway:ci -c "import sys; assert sys.version_info[:2] == (3, 13), sys.version; import app.main; assert app.main.app.version == '0.11.0'; print('Python 3.13 container runtime smoke test passed')"
+
       - name: Validate Docker Compose configuration
+        if: matrix.python-version == '3.13'
         env:
           POSTGRES_PASSWORD: ci-postgres-password-not-for-deployment
           ADMIN_API_TOKEN: ci-admin-token-0123456789-0123456789
