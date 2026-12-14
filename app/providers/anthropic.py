@@ -1,5 +1,6 @@
 """Anthropic Claude implementation of the provider contract."""
 
+import json
 import logging
 from collections.abc import AsyncIterator
 from datetime import datetime, timezone
@@ -29,10 +30,141 @@ from app.schemas import (
     ChatCompletionResponse,
     CompletionChoice,
     CompletionChoiceMessage,
+    MessageToolCall,
+    MessageToolCallFunction,
+    NamedToolChoice,
     TokenUsage,
+    ToolCallDelta,
+    ToolCallDeltaFunction,
 )
 
 logger = logging.getLogger(__name__)
+
+
+def _parse_tool_arguments(arguments: str) -> dict[str, Any]:
+    try:
+        parsed = json.loads(arguments)
+    except (TypeError, json.JSONDecodeError) as exc:
+        raise ProviderRequestError() from exc
+    if not isinstance(parsed, dict):
+        raise ProviderRequestError()
+    return parsed
+
+
+def _anthropic_messages(request: ChatCompletionRequest) -> tuple[str | None, list[dict[str, Any]]]:
+    """Translate OpenAI-style history and tool results into Anthropic content blocks."""
+    system_parts: list[str] = []
+    messages: list[dict[str, Any]] = []
+
+    def append_message(role: str, content: Any) -> None:
+        if messages and messages[-1]["role"] == role:
+            existing = messages[-1]["content"]
+            if not isinstance(existing, list):
+                existing = [{"type": "text", "text": existing}]
+                messages[-1]["content"] = existing
+            if isinstance(content, list):
+                existing.extend(content)
+            else:
+                existing.append({"type": "text", "text": content})
+        else:
+            messages.append({"role": role, "content": content})
+
+    for item in request.messages:
+        if item.role == "system":
+            system_parts.append(item.content or "")
+        elif item.role == "tool":
+            append_message(
+                "user",
+                [{
+                    "type": "tool_result",
+                    "tool_use_id": item.tool_call_id,
+                    "content": item.content or "",
+                }],
+            )
+        elif item.role == "assistant" and item.tool_calls:
+            blocks: list[dict[str, Any]] = []
+            if item.content:
+                blocks.append({"type": "text", "text": item.content})
+            for call in item.tool_calls:
+                blocks.append(
+                    {
+                        "type": "tool_use",
+                        "id": call.id,
+                        "name": call.function.name,
+                        "input": _parse_tool_arguments(call.function.arguments),
+                    }
+                )
+            append_message("assistant", blocks)
+        else:
+            append_message(item.role, item.content or "")
+
+    system = "\n\n".join(part for part in system_parts if part) or None
+    return system, messages
+
+
+def _anthropic_tool_options(request: ChatCompletionRequest) -> dict[str, Any]:
+    if not request.tools:
+        return {}
+    tools = []
+    for item in request.tools:
+        function = item.function
+        tool: dict[str, Any] = {
+            "name": function.name,
+            "input_schema": function.parameters,
+        }
+        if function.description:
+            tool["description"] = function.description
+        if function.strict:
+            tool["strict"] = True
+        tools.append(tool)
+
+    options: dict[str, Any] = {"tools": tools}
+    choice = request.tool_choice
+    if choice == "none":
+        options["tool_choice"] = {"type": "none"}
+    elif choice == "required":
+        options["tool_choice"] = {"type": "any"}
+    elif isinstance(choice, NamedToolChoice):
+        options["tool_choice"] = {
+            "type": "tool",
+            "name": choice.function.name,
+        }
+    elif choice == "auto":
+        options["tool_choice"] = {"type": "auto"}
+    return options
+
+
+def _normalize_stop_reason(reason: str | None, tool_calls: list[MessageToolCall] | None) -> str | None:
+    if tool_calls or reason == "tool_use":
+        return "tool_calls"
+    return {
+        "end_turn": "stop",
+        "stop_sequence": "stop",
+        "max_tokens": "length",
+    }.get(reason, reason)
+
+
+def _normalize_tool_calls(blocks: list[Any]) -> list[MessageToolCall] | None:
+    calls: list[MessageToolCall] = []
+    for block in blocks:
+        if getattr(block, "type", None) != "tool_use":
+            continue
+        call_id = getattr(block, "id", None)
+        name = getattr(block, "name", None)
+        arguments = getattr(block, "input", None)
+        if not call_id or not name or not isinstance(arguments, dict):
+            continue
+        calls.append(
+            MessageToolCall(
+                id=call_id,
+                type="function",
+                function=MessageToolCallFunction(
+                    name=name,
+                    arguments=json.dumps(arguments, separators=(",", ":"), ensure_ascii=False),
+                ),
+            )
+        )
+    return calls or None
 
 
 class AnthropicProvider:
@@ -72,28 +204,21 @@ class AnthropicProvider:
 
         return self._client
 
-    async def complete(self, request: ChatCompletionRequest) -> ChatCompletionResponse:
-        client = self._get_client()
-        system_parts = [item.content for item in request.messages if item.role == "system"]
-        messages = [
-            {"role": item.role, "content": item.content}
-            for item in request.messages
-            if item.role != "system"
-        ]
+    def _payload(self, request: ChatCompletionRequest) -> tuple[dict[str, Any], dict[str, Any]]:
+        system, messages = _anthropic_messages(request)
         if not messages:
             raise ProviderRequestError()
-
         payload: dict[str, Any] = {
             "model": request.model or self.default_model,
             "max_tokens": request.max_tokens or self._default_max_tokens,
             "messages": messages,
         }
-        if system_parts:
-            payload["system"] = "\n\n".join(system_parts)
+        if system:
+            payload["system"] = system
         if request.temperature is not None:
             payload["temperature"] = request.temperature
 
-        anthropic_options: dict[str, Any] = {}
+        options = _anthropic_tool_options(request)
         if request.response_format is not None:
             output_schema = dict(request.response_format.json_schema.schema_definition)
             if request.response_format.json_schema.description:
@@ -101,7 +226,7 @@ class AnthropicProvider:
                     "description",
                     request.response_format.json_schema.description,
                 )
-            anthropic_options["extra_body"] = {
+            options["extra_body"] = {
                 "output_config": {
                     "format": {
                         "type": "json_schema",
@@ -109,9 +234,13 @@ class AnthropicProvider:
                     }
                 }
             }
+        return payload, options
 
+    async def complete(self, request: ChatCompletionRequest) -> ChatCompletionResponse:
+        client = self._get_client()
+        payload, options = self._payload(request)
         try:
-            message = await client.messages.create(**payload, **anthropic_options)
+            message = await client.messages.create(**payload, **options)
         except AuthenticationError as exc:
             logger.warning("Anthropic authentication failed")
             raise ProviderConfigurationError() from exc
@@ -138,10 +267,10 @@ class AnthropicProvider:
 
         text_blocks = [
             block.text
-            for block in message.content
+            for block in getattr(message, "content", [])
             if getattr(block, "type", None) == "text" and getattr(block, "text", None)
         ]
-        content = "\n".join(text_blocks) or None
+        tool_calls = _normalize_tool_calls(getattr(message, "content", []))
         usage = message.usage
         return ChatCompletionResponse(
             id=message.id,
@@ -150,8 +279,11 @@ class AnthropicProvider:
             choices=[
                 CompletionChoice(
                     index=0,
-                    message=CompletionChoiceMessage(content=content),
-                    finish_reason=message.stop_reason,
+                    message=CompletionChoiceMessage(
+                        content="\n".join(text_blocks) or None,
+                        tool_calls=tool_calls,
+                    ),
+                    finish_reason=_normalize_stop_reason(message.stop_reason, tool_calls),
                 )
             ],
             usage=TokenUsage(
@@ -165,53 +297,32 @@ class AnthropicProvider:
         self,
         request: ChatCompletionRequest,
     ) -> AsyncIterator[ProviderStreamChunk]:
-        """Stream Anthropic text deltas and emit exact usage from the final message."""
+        """Stream text deltas and emit normalized tool calls with final provider usage."""
         client = self._get_client()
-        system_parts = [item.content for item in request.messages if item.role == "system"]
-        messages = [
-            {"role": item.role, "content": item.content}
-            for item in request.messages
-            if item.role != "system"
-        ]
-        if not messages:
-            raise ProviderRequestError()
-
-        payload: dict[str, Any] = {
-            "model": request.model or self.default_model,
-            "max_tokens": request.max_tokens or self._default_max_tokens,
-            "messages": messages,
-        }
-        if system_parts:
-            payload["system"] = "\n\n".join(system_parts)
-        if request.temperature is not None:
-            payload["temperature"] = request.temperature
-
-        anthropic_options: dict[str, Any] = {}
-        if request.response_format is not None:
-            output_schema = dict(request.response_format.json_schema.schema_definition)
-            if request.response_format.json_schema.description:
-                output_schema.setdefault(
-                    "description",
-                    request.response_format.json_schema.description,
-                )
-            anthropic_options["extra_body"] = {
-                "output_config": {
-                    "format": {
-                        "type": "json_schema",
-                        "schema": output_schema,
-                    }
-                }
-            }
-
+        payload, options = self._payload(request)
         try:
-            async with client.messages.stream(**payload, **anthropic_options) as message_stream:
+            async with client.messages.stream(**payload, **options) as message_stream:
                 async for text in message_stream.text_stream:
                     if text:
                         yield ProviderStreamChunk(content=text)
                 message = await message_stream.get_final_message()
+                tool_calls = _normalize_tool_calls(getattr(message, "content", []))
+                deltas = [
+                    ToolCallDelta(
+                        index=index,
+                        id=call.id,
+                        type="function",
+                        function=ToolCallDeltaFunction(
+                            name=call.function.name,
+                            arguments=call.function.arguments,
+                        ),
+                    )
+                    for index, call in enumerate(tool_calls or [])
+                ]
                 usage = message.usage
                 yield ProviderStreamChunk(
-                    finish_reason=message.stop_reason,
+                    tool_calls=deltas or None,
+                    finish_reason=_normalize_stop_reason(message.stop_reason, tool_calls),
                     usage=TokenUsage(
                         prompt_tokens=usage.input_tokens or 0,
                         completion_tokens=usage.output_tokens or 0,

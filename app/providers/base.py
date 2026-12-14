@@ -4,7 +4,12 @@ from collections.abc import AsyncIterator
 from dataclasses import dataclass
 from typing import Protocol
 
-from app.schemas import ChatCompletionRequest, ChatCompletionResponse, TokenUsage
+from app.schemas import (
+    ChatCompletionRequest,
+    ChatCompletionResponse,
+    TokenUsage,
+    ToolCallDelta,
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -12,6 +17,7 @@ class ProviderStreamChunk:
     """One normalized provider streaming event."""
 
     content: str | None = None
+    tool_calls: list[ToolCallDelta] | None = None
     finish_reason: str | None = None
     usage: TokenUsage | None = None
     response_id: str | None = None
@@ -33,7 +39,7 @@ class ChatCompletionProvider(Protocol):
         """Create a chat completion and return the normalized gateway schema."""
 
     def stream(self, request: ChatCompletionRequest) -> AsyncIterator[ProviderStreamChunk]:
-        """Stream normalized text deltas and a final provider usage event."""
+        """Stream normalized text/tool-call deltas and a final provider usage event."""
 
     async def aclose(self) -> None:
         """Release provider resources such as HTTP connection pools."""

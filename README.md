@@ -4,15 +4,18 @@ A multi-provider LLM gateway built with FastAPI. It provides one normalized chat
 API for OpenAI, Anthropic Claude, and Ollama, with team API-key authentication, distributed
 request/token quotas, persistent usage accounting, and daily/monthly spending budgets.
 
-> **Status:** Phases 1–10 are implemented; Phase 11 is in review. The gateway includes provider
+> **Status:** Phases 1–11 are implemented; Phase 12 is in review. The gateway includes provider
 > adapters, team authentication, Redis quotas, budgets, provider failover, circuit breakers,
-> observability, streaming, evaluation, distributed routing, and structured JSON outputs.
+> observability, streaming, evaluation, distributed routing, structured JSON outputs, and
+> provider-neutral tool calling.
 
 ## Features
 
 - Shared provider interface for OpenAI, Anthropic, and Ollama.
 - Normalized chat-completions endpoint with OpenAI-compatible Server-Sent Events (SSE) streaming.
 - Provider-neutral JSON Schema output formatting for OpenAI, Anthropic, and Ollama, including streaming.
+- Provider-neutral function tools, assistant tool-call responses, tool-result history, and streamed tool-call deltas for OpenAI, Anthropic, and Ollama.
+- Tool definitions and tool-call history are included in request quota and budget estimates; the gateway never executes caller-provided functions.
 - Persisted teams and API-key records; only SHA-256 API-key digests are stored.
 - Admin-token-protected team, key, pricing, budget, and usage-report endpoints.
 - Atomic Redis Lua token buckets for per-team request/minute and token/minute limits.
@@ -341,6 +344,94 @@ For provider-specific model availability and schema keyword limitations, see the
 and [Ollama API documentation](https://github.com/ollama/ollama/blob/main/docs/api.md).
 
 
+### Function and tool calling
+
+Send OpenAI-compatible function definitions in `tools`. The gateway translates the definitions,
+tool-choice preference, assistant tool-call history, and tool results to each provider's native
+format. The gateway returns the model's requested function calls; your application decides
+whether each call is allowed, validates its arguments, executes its own implementation, and sends
+the result back as a `tool` message.
+
+```json
+{
+  "messages": [
+    {"role": "user", "content": "What is the weather in Oslo?"}
+  ],
+  "tools": [
+    {
+      "type": "function",
+      "function": {
+        "name": "get_weather",
+        "description": "Get the current weather for a city.",
+        "parameters": {
+          "type": "object",
+          "properties": {"city": {"type": "string"}},
+          "required": ["city"],
+          "additionalProperties": false
+        },
+        "strict": true
+      }
+    }
+  ],
+  "tool_choice": "auto",
+  "max_tokens": 256
+}
+```
+
+A response that requests a tool uses `choices[0].finish_reason = "tool_calls"` and
+`choices[0].message.tool_calls`. Each function call contains an ID, function name, and JSON
+arguments encoded as a string. Preserve the assistant tool-call message in the next request and
+send each result with its matching `tool_call_id`:
+
+```json
+[
+  {
+    "role": "assistant",
+    "content": null,
+    "tool_calls": [
+      {
+        "id": "call_weather_1",
+        "type": "function",
+        "function": {
+          "name": "get_weather",
+          "arguments": "{\"city\":\"Oslo\"}"
+        }
+      }
+    ]
+  },
+  {
+    "role": "tool",
+    "tool_call_id": "call_weather_1",
+    "content": "{\"temperature_c\":6,\"condition\":\"cloudy\"}"
+  }
+]
+```
+
+The supported `tool_choice` values are `auto`, `none`, and `required`, or a named function
+choice. Ollama's native chat API does not expose the same forced/named selection controls, so this
+gateway rejects `required` and named choices for Ollama rather than silently ignoring them.
+Provider/model tool support can still vary; a provider may reject unsupported schemas or
+capabilities.
+
+For tool definitions, the gateway limits each request to 32 unique function names and 64 KiB of
+combined tool-definition JSON. Function parameter schemas must have an object root, use local
+references only, and stay within the same bounded schema-complexity checks as structured outputs.
+Strict tool schemas additionally require every object to set `additionalProperties: false` and
+require every declared property.
+
+Tool definitions, prior assistant tool-call arguments, and tool results contribute to the
+pre-inference token reservation and estimated budget. Final usage and cost are still settled from
+the provider-reported token counts. Tool-call streams use the OpenAI-compatible
+`delta.tool_calls` structure. Anthropic and Ollama adapters currently emit their normalized tool
+call payload in a completed delta event rather than streaming partial JSON argument fragments.
+
+**Security boundary:** the gateway does not execute tools, evaluate submitted code, or call
+client-provided URLs. Treat model-generated function arguments as untrusted input. The calling
+application must allowlist function names, validate arguments against its own policy, apply
+authorization to the current user, enforce timeouts and resource limits, and return only the
+result the model is permitted to see. Tool execution may have side effects and must not be
+triggered solely because a model requested it.
+
 ## Provider routing and resilience
 
 Failover is opt-in. Configure FALLBACK_PROVIDERS as a JSON array of provider names in priority
@@ -663,7 +754,10 @@ charges.
     Ollama; OpenAI-compatible SSE; usage reconciliation and stream-safe failover. Implemented.
 11. **Phase 11 — Structured JSON outputs:** provider-neutral JSON Schema requests mapped to native
     OpenAI, Anthropic, and Ollama structured-output APIs, including streaming and schema-aware
-    token reservations. In review.
+    token reservations. Implemented.
+12. **Phase 12 — Provider-neutral tool calling:** portable function schemas, provider-native
+    tool-call/result history, normalized non-streaming and streaming tool calls, and tool-aware
+    request admission estimates. In review.
 
 ## Security boundary
 

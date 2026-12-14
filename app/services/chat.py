@@ -423,6 +423,7 @@ class ChatCompletionService:
                                 received_usage = received_usage or chunk.usage is not None
                                 yield ProviderStreamChunk(
                                     content=chunk.content,
+                                    tool_calls=chunk.tool_calls,
                                     finish_reason=chunk.finish_reason,
                                     usage=chunk.usage,
                                     response_id=chunk.response_id,

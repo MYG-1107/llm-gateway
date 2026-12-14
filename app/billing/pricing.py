@@ -1,5 +1,6 @@
 """Provider-neutral token cost calculations."""
 
+import json
 from decimal import Decimal, ROUND_HALF_UP
 
 USD_QUANTUM = Decimal("0.00000001")
@@ -14,9 +15,24 @@ def estimate_input_tokens(messages: list, *, additional_prompt_bytes: int = 0) -
     """
     if additional_prompt_bytes < 0:
         raise ValueError("additional_prompt_bytes must be zero or greater.")
-    prompt_bytes = sum(len(message.content.encode("utf-8")) for message in messages)
+    prompt_bytes = 0
+    metadata_bytes = 0
+    for message in messages:
+        content = getattr(message, "content", None)
+        if content:
+            prompt_bytes += len(content.encode("utf-8"))
+        if hasattr(message, "model_dump"):
+            metadata = message.model_dump(exclude_none=True)
+            metadata.pop("content", None)
+            if metadata.keys() - {"role"}:
+                metadata_bytes += len(
+                    json.dumps(metadata, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+                )
     message_overhead = 4 * len(messages)
-    return max(1, prompt_bytes + additional_prompt_bytes + message_overhead)
+    return max(
+        1,
+        prompt_bytes + metadata_bytes + additional_prompt_bytes + message_overhead,
+    )
 
 
 def calculate_cost(

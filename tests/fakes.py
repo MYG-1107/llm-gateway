@@ -20,6 +20,8 @@ class FakeProvider:
     def __init__(self, error: ProviderError | None = None) -> None:
         self.error = error
         self.last_request: ChatCompletionRequest | None = None
+        self.response_override: ChatCompletionResponse | None = None
+        self.stream_override: list[ProviderStreamChunk] | None = None
         self.closed = False
 
     @property
@@ -30,6 +32,8 @@ class FakeProvider:
         self.last_request = request
         if self.error:
             raise self.error
+        if self.response_override is not None:
+            return self.response_override
         return ChatCompletionResponse(
             id="chatcmpl-test",
             created=1_735_689_600,
@@ -54,6 +58,10 @@ class FakeProvider:
         self.last_request = request
         if self.error:
             raise self.error
+        if self.stream_override is not None:
+            for chunk in self.stream_override:
+                yield chunk
+            return
         yield ProviderStreamChunk(content="This is a deterministic ")
         yield ProviderStreamChunk(content="test response.")
         yield ProviderStreamChunk(
