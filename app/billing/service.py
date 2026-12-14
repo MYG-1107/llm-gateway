@@ -15,10 +15,11 @@ from app.billing.errors import (
     IdempotencyKeyConflict,
     IdempotencyRequestInProgress,
     ModelPricingNotConfigured,
+    ModelPolicyViolation,
     TeamBudgetExceeded,
     TeamProviderPolicyViolation,
 )
-from app.billing.models import BudgetWindow, ModelPricing, UsageRecord
+from app.billing.models import BudgetWindow, ModelPolicy, ModelPricing, UsageRecord
 from app.billing.pricing import calculate_cost
 from app.schemas import ChatCompletionResponse
 from app.tenancy.models import Team
@@ -157,6 +158,8 @@ class UsageBillingService:
         now: datetime,
         allowed_providers: list[str] | None = None,
         allowed_models: list[str] | None = None,
+        requires_tool_calling: bool = False,
+        requires_structured_outputs: bool = False,
     ) -> ChatCompletionResponse | None:
         """Return a policy-compliant replay or raise a conflict for an existing key."""
         usage = await session.scalar(
@@ -202,6 +205,34 @@ class UsageBillingService:
                 and usage.model not in allowed_models
             ):
                 raise TeamProviderPolicyViolation()
+            policy = await session.scalar(
+                select(ModelPolicy).where(
+                    ModelPolicy.provider == usage.provider,
+                    ModelPolicy.model == usage.model,
+                )
+            )
+            if policy is not None and (
+                not policy.is_enabled
+                or (
+                    policy.max_prompt_tokens is not None
+                    and usage.prompt_tokens > policy.max_prompt_tokens
+                )
+                or (
+                    policy.max_completion_tokens is not None
+                    and usage.completion_tokens > policy.max_completion_tokens
+                )
+                or (
+                    policy.max_context_tokens is not None
+                    and usage.prompt_tokens + usage.completion_tokens
+                    > policy.max_context_tokens
+                )
+                or (requires_tool_calling and not policy.supports_tool_calling)
+                or (
+                    requires_structured_outputs
+                    and not policy.supports_structured_outputs
+                )
+            ):
+                raise ModelPolicyViolation()
             return ChatCompletionResponse.model_validate(usage.response_payload)
         raise IdempotencyKeyAlreadyUsed()
 
@@ -212,6 +243,8 @@ class UsageBillingService:
         team_id: str,
         key_hash: str,
         request_fingerprint: str,
+        requires_tool_calling: bool = False,
+        requires_structured_outputs: bool = False,
     ) -> ChatCompletionResponse | None:
         """Check a key before rate limiting; successful duplicates replay without spend."""
         now = datetime.now(timezone.utc)
@@ -237,6 +270,8 @@ class UsageBillingService:
                 now=now,
                 allowed_providers=team.allowed_providers if team is not None else None,
                 allowed_models=team.allowed_models if team is not None else None,
+                requires_tool_calling=requires_tool_calling,
+                requires_structured_outputs=requires_structured_outputs,
             )
             await session.commit()
             return replay
@@ -256,6 +291,9 @@ class UsageBillingService:
         routing_candidates: list[tuple[str, str]] | None = None,
         idempotency_key_hash: str | None = None,
         request_fingerprint: str | None = None,
+        requires_tool_calling: bool = False,
+        requires_structured_outputs: bool = False,
+        requires_streaming: bool = False,
     ) -> UsageReservation | ChatCompletionResponse:
         """Reserve budget or return a completed response for a concurrent duplicate."""
         if bool(idempotency_key_hash) != bool(request_fingerprint):
@@ -294,6 +332,8 @@ class UsageBillingService:
                     now=now,
                     allowed_providers=team.allowed_providers,
                     allowed_models=team.allowed_models,
+                    requires_tool_calling=requires_tool_calling,
+                    requires_structured_outputs=requires_structured_outputs,
                 )
             except BillingError:
                 await session.rollback()
@@ -314,6 +354,44 @@ class UsageBillingService:
             for candidate_provider, candidate_model in candidate_pairs
         ):
             raise TeamProviderPolicyViolation()
+
+        # Recheck each candidate in the reservation transaction so a policy
+        # update between route evaluation and billing cannot admit a stale route.
+        for candidate_provider, candidate_model in candidate_pairs:
+            model_policy = await session.scalar(
+                select(ModelPolicy)
+                .where(
+                    ModelPolicy.provider == candidate_provider,
+                    ModelPolicy.model == candidate_model,
+                )
+                .with_for_update()
+            )
+            if model_policy is not None and (
+                not model_policy.is_enabled
+                or (
+                    model_policy.max_prompt_tokens is not None
+                    and estimated_input_tokens > model_policy.max_prompt_tokens
+                )
+                or (
+                    model_policy.max_completion_tokens is not None
+                    and max_output_tokens > model_policy.max_completion_tokens
+                )
+                or (
+                    model_policy.max_context_tokens is not None
+                    and estimated_input_tokens + max_output_tokens
+                    > model_policy.max_context_tokens
+                )
+                or (requires_streaming and not model_policy.supports_streaming)
+                or (
+                    requires_tool_calling
+                    and not model_policy.supports_tool_calling
+                )
+                or (
+                    requires_structured_outputs
+                    and not model_policy.supports_structured_outputs
+                )
+            ):
+                raise ModelPolicyViolation()
 
         price_snapshots: list[dict[str, str]] = []
         candidate_costs: list[Decimal] = []
