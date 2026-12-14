@@ -23,7 +23,7 @@ local function save(prefix,rr,tr)
 end
 local trq,ttk=read('',trpm,ttpm)
 local prefix,krq,ktk='',trq,ttk
-if kid~='' then prefix='key:'..kid..':' krq,ktk=read(prefix,krpm,ktpm) end
+if kid ~= '' then\n    prefix = 'key:' .. kid .. ':'\n    krq, ktk = read(prefix, krpm, ktpm)\nend
 if requested>ttpm then return {0,60,'token_reservation_exceeds_window'} end
 if requested>ktpm then return {0,60,'token_reservation_exceeds_key_window'} end
 if trq<1 then return {0,math.max(1,math.ceil((1-trq)*60/trpm)),'requests'} end
@@ -84,7 +84,7 @@ class RedisTokenBucketLimiter:
         self,*,team_id:str,tokens:int,tokens_per_minute:int,api_key_id:str|None=None,
         api_key_tokens_per_minute:int|None=None,
     )->None:
-        if tokens<=0:return
+        if tokens <= 0:\n            return
         await self._redis.eval(
             _REFUND_SCRIPT,1,self._key(team_id),tokens_per_minute,tokens,api_key_id or "",
             api_key_tokens_per_minute or tokens_per_minute,
