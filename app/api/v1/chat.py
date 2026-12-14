@@ -14,7 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.v1.dependencies import get_chat_service, get_current_team, get_db_session
 from app.billing.errors import BillingError
-from app.billing.models import ModelPricing
+from app.billing.models import ModelPolicy, ModelPricing
 from app.billing.pricing import calculate_cost, estimate_input_tokens
 from app.billing.service import UsageBillingService
 from app.providers.errors import ProviderConfigurationError
@@ -223,6 +223,68 @@ async def create_chat_completion(
         }
     )
 
+    requires_tool_calling = bool(
+        effective_payload.tools
+        or effective_payload.tool_choice is not None
+        or any(
+            message.role == "tool" or message.tool_calls
+            for message in effective_payload.messages
+        )
+    )
+    requires_structured_outputs = effective_payload.response_format is not None
+    if effective_payload.stream and not team.allow_streaming:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail={
+                "error": "team_feature_disabled",
+                "feature": "streaming",
+                "message": "Streaming is disabled for this team.",
+            },
+        )
+    if requires_tool_calling and not team.allow_tool_calling:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail={
+                "error": "team_feature_disabled",
+                "feature": "tool_calling",
+                "message": "Tool calling is disabled for this team.",
+            },
+        )
+    if requires_structured_outputs and not team.allow_structured_outputs:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail={
+                "error": "team_feature_disabled",
+                "feature": "structured_outputs",
+                "message": "Structured outputs are disabled for this team.",
+            },
+        )
+
+    estimated_input_tokens = estimate_input_tokens(
+        effective_payload.messages,
+        additional_prompt_bytes=estimate_prompt_metadata_bytes(effective_payload),
+    )
+    requested_completion_tokens = effective_payload.max_tokens or 0
+    if (
+        team.max_prompt_tokens is not None
+        and estimated_input_tokens > team.max_prompt_tokens
+    ) or (
+        team.max_completion_tokens is not None
+        and requested_completion_tokens > team.max_completion_tokens
+    ) or (
+        team.max_context_tokens is not None
+        and estimated_input_tokens + requested_completion_tokens > team.max_context_tokens
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail={
+                "error": "team_request_limit_exceeded",
+                "message": "The estimated prompt, completion, or combined context exceeds this team's configured token limits.",
+                "estimated_prompt_tokens": estimated_input_tokens,
+                "requested_completion_tokens": requested_completion_tokens,
+            },
+        )
+
     idempotency_key_hash: str | None = None
     request_fingerprint: str | None = None
     if idempotency_key is not None:
@@ -287,10 +349,78 @@ async def create_chat_completion(
             },
         )
 
-    estimated_input_tokens = estimate_input_tokens(
-        effective_payload.messages,
-        additional_prompt_bytes=estimate_prompt_metadata_bytes(effective_payload),
+    # Apply explicit model policies to every primary and fallback candidate.
+    route_predicates = [
+        (ModelPolicy.provider == route.provider) & (ModelPolicy.model == route.model)
+        for route in routes
+    ]
+    policy_rows = await session.scalars(
+        select(ModelPolicy).where(or_(*route_predicates))
     )
+    policy_by_route = {
+        (policy.provider, policy.model): policy for policy in policy_rows
+    }
+    eligible_routes = []
+    policy_failures: set[str] = set()
+    for route in routes:
+        policy = policy_by_route.get((route.provider, route.model))
+        if policy is None:
+            eligible_routes.append(route)
+            continue
+        if not policy.is_enabled:
+            policy_failures.add("disabled")
+            continue
+        if (
+            (policy.max_prompt_tokens is not None
+             and estimated_input_tokens > policy.max_prompt_tokens)
+            or (policy.max_completion_tokens is not None
+                and requested_completion_tokens > policy.max_completion_tokens)
+            or (policy.max_context_tokens is not None
+                and estimated_input_tokens + requested_completion_tokens
+                > policy.max_context_tokens)
+        ):
+            policy_failures.add("token_limit")
+            continue
+        if (
+            (effective_payload.stream and not policy.supports_streaming)
+            or (requires_tool_calling and not policy.supports_tool_calling)
+            or (
+                requires_structured_outputs
+                and not policy.supports_structured_outputs
+            )
+        ):
+            policy_failures.add("feature")
+            continue
+        eligible_routes.append(route)
+
+    routes = eligible_routes
+    if not routes:
+        if "disabled" in policy_failures:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail={
+                    "error": "model_disabled",
+                    "message": "The requested provider/model is disabled by gateway policy.",
+                },
+            )
+        if "token_limit" in policy_failures:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail={
+                    "error": "model_request_limit_exceeded",
+                    "message": "The request exceeds the configured limits for the available model.",
+                    "estimated_prompt_tokens": estimated_input_tokens,
+                    "requested_completion_tokens": requested_completion_tokens,
+                },
+            )
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail={
+                "error": "model_feature_not_supported",
+                "message": "No permitted model route supports all requested features.",
+            },
+        )
+
     route_costs = None
     if settings.routing_strategy == "lowest_cost":
         route_costs = await estimate_route_costs(
@@ -301,7 +431,11 @@ async def create_chat_completion(
         )
     routes = await service.order_routes(routes, route_costs=route_costs)
 
-    cache_service = getattr(request.app.state, "response_cache", None)
+    cache_service = (
+        getattr(request.app.state, "response_cache", None)
+        if team.allow_response_cache
+        else None
+    )
     cache_eligible = (
         not effective_payload.stream
         and idempotency_key_hash is None
