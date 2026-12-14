@@ -84,7 +84,7 @@ def test_anthropic_provider_streams_text_and_final_message_usage() -> None:
         },
     }
     assert [event.content for event in events if event.content] == ["Hello ", "Claude"]
-    assert events[-1].finish_reason == "end_turn"
+    assert events[-1].finish_reason == "stop"
     assert events[-1].usage is not None
     assert events[-1].usage.total_tokens == 8
     assert events[-1].response_id == "msg-stream"
