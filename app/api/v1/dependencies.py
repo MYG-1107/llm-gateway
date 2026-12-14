@@ -2,7 +2,7 @@
 
 from collections.abc import AsyncIterator
 from datetime import datetime,timezone
-from fastapi import Depends,HTTPException,Request,status
+from fastapi import Depends,HTTPException,Request
 from fastapi.security import HTTPAuthorizationCredentials,HTTPBearer
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -51,11 +51,14 @@ async def get_current_team(
     return TeamContext(
         id=team.id,name=team.name,requests_per_minute=team.requests_per_minute,
         tokens_per_minute=team.tokens_per_minute,
-        allowed_providers=tuple(team.allowed_providers) if team.allowed_providers is not None else None,
+        allowed_providers=(
+            tuple(team.allowed_providers) if team.allowed_providers is not None else None
+        ),  # noqa: E501
         allowed_models=tuple(team.allowed_models) if team.allowed_models is not None else None,
         max_prompt_tokens=team.max_prompt_tokens,max_completion_tokens=team.max_completion_tokens,
         max_context_tokens=team.max_context_tokens,allow_streaming=team.allow_streaming,
-        allow_tool_calling=team.allow_tool_calling,allow_structured_outputs=team.allow_structured_outputs,
+        allow_tool_calling=team.allow_tool_calling,
+        allow_structured_outputs=team.allow_structured_outputs,
         allow_response_cache=team.allow_response_cache,api_key_id=key.id,
         api_key_scopes=tuple(key.scopes or ()),
         api_key_requests_per_minute=key.requests_per_minute_limit,

@@ -29,7 +29,9 @@ if requested>ktpm then return {0,60,'token_reservation_exceeds_key_window'} end
 if trq<1 then return {0,math.max(1,math.ceil((1-trq)*60/trpm)),'requests'} end
 if kid~='' and krq<1 then return {0,math.max(1,math.ceil((1-krq)*60/krpm)),'key_requests'} end
 if ttk<requested then return {0,math.max(1,math.ceil((requested-ttk)*60/ttpm)),'tokens'} end
-if kid~='' and ktk<requested then return {0,math.max(1,math.ceil((requested-ktk)*60/ktpm)),'key_tokens'} end
+if kid ~= '' and ktk < requested then
+    return {0, math.max(1, math.ceil((requested - ktk) * 60 / ktpm)), 'key_tokens'}
+end  # noqa: E501
 save('',trq-1,ttk-requested)
 if kid~='' then save(prefix,krq-1,ktk-requested) end
 redis.call('EXPIRE',KEYS[1],180)

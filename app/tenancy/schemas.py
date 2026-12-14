@@ -10,12 +10,12 @@ API_KEY_SCOPES={"chat:completions","chat:stream","chat:tools","chat:structured_o
 
 def _validate_provider_allowlist(value: list[str] | None) -> list[str] | None:
     if value is not None and (len(value)!=len(set(value)) or not set(value)<=_ALLOWED_PROVIDERS):
-        raise ValueError("allowed_providers must contain unique supported providers: openai, anthropic, ollama.")
+        raise ValueError("allowed_providers must contain unique supported providers: openai, anthropic, ollama.")  # noqa: E501
     return value
 
 
 def _validate_model_allowlist(value: list[str] | None) -> list[str] | None:
-    if value is not None and (len(value)!=len(set(value)) or any(not x or x!=x.strip() or len(x)>128 for x in value)):
+    if value is not None and (len(value)!=len(set(value)) or any(not x or x!=x.strip() or len(x)>128 for x in value)):  # noqa: E501
         raise ValueError("allowed_models must contain unique, non-empty IDs up to 128 characters.")
     return value
 

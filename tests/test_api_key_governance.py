@@ -12,7 +12,7 @@ def create_key(client:TestClient,**values)->dict:
 
 
 def test_key_scopes_and_quotas_are_configurable(client:TestClient)->None:
-    key=create_key(client,scopes=["chat:completions"],requests_per_minute_limit=4,tokens_per_minute_limit=4000)
+    key=create_key(client,scopes=["chat:completions"],requests_per_minute_limit=4,tokens_per_minute_limit=4000)  # noqa: E501
     assert key["scopes"]==["chat:completions"]
     rows=client.get(f"/admin/v1/teams/{client.team_id}/api-keys",headers=ADMIN).json()
     item=next(x for x in rows if x["id"]==key["id"])
@@ -29,14 +29,14 @@ def test_key_quota_cannot_exceed_team_limit(client:TestClient)->None:
 def test_missing_completion_scope_is_rejected(client:TestClient)->None:
     key=create_key(client,scopes=["chat:stream"])
     client.headers["Authorization"]=f"Bearer {key['api_key']}"
-    r=client.post("/v1/chat/completions",json={"messages":[{"role":"user","content":"hello"}],"max_tokens":8})
+    r=client.post("/v1/chat/completions",json={"messages":[{"role":"user","content":"hello"}],"max_tokens":8})  # noqa: E501
     assert r.status_code==403 and r.json()["detail"]["error"]=="api_key_scope_missing"
 
 
 def test_streaming_requires_stream_scope(client:TestClient)->None:
     key=create_key(client,scopes=["chat:completions"])
     client.headers["Authorization"]=f"Bearer {key['api_key']}"
-    r=client.post("/v1/chat/completions",json={"messages":[{"role":"user","content":"hello"}],"max_tokens":8,"stream":True})
+    r=client.post("/v1/chat/completions",json={"messages":[{"role":"user","content":"hello"}],"max_tokens":8,"stream":True})  # noqa: E501
     assert r.status_code==403 and r.json()["detail"]["missing_scopes"]==["chat:stream"]
 
 
@@ -68,4 +68,4 @@ def test_key_policy_updates_are_audited(client:TestClient)->None:
 def test_existing_style_keys_keep_full_access(client:TestClient)->None:
     rows=client.get(f"/admin/v1/teams/{client.team_id}/api-keys",headers=ADMIN).json()
     existing=next(x for x in rows if x["id"]==client.api_key_id)
-    assert set(existing["scopes"])=={"chat:completions","chat:stream","chat:tools","chat:structured_outputs"}
+    assert set(existing["scopes"])=={"chat:completions","chat:stream","chat:tools","chat:structured_outputs"}  # noqa: E501

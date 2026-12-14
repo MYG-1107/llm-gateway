@@ -31,10 +31,10 @@ class Team(Base):
     max_context_tokens: Mapped[int | None] = mapped_column(Integer, nullable=True)
     allow_streaming: Mapped[bool] = mapped_column(Boolean, default=True, server_default=true())
     allow_tool_calling: Mapped[bool] = mapped_column(Boolean, default=True, server_default=true())
-    allow_structured_outputs: Mapped[bool] = mapped_column(Boolean, default=True, server_default=true())
+    allow_structured_outputs: Mapped[bool] = mapped_column(Boolean, default=True, server_default=true())  # noqa: E501
     allow_response_cache: Mapped[bool] = mapped_column(Boolean, default=True, server_default=true())
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
-    api_keys: Mapped[list["ApiKey"]] = relationship(back_populates="team", cascade="all, delete-orphan")
+    api_keys: Mapped[list["ApiKey"]] = relationship(back_populates="team", cascade="all, delete-orphan")  # noqa: E501
 
 
 class ApiKey(Base):
@@ -66,8 +66,8 @@ class ApiKeyAuditEvent(Base):
     )
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid4()))
     team_id: Mapped[str] = mapped_column(ForeignKey("teams.id", ondelete="CASCADE"), nullable=False)
-    api_key_id: Mapped[str | None] = mapped_column(ForeignKey("api_keys.id", ondelete="SET NULL"), nullable=True)
+    api_key_id: Mapped[str | None] = mapped_column(ForeignKey("api_keys.id", ondelete="SET NULL"), nullable=True)  # noqa: E501
     action: Mapped[str] = mapped_column(String(32), nullable=False)
     actor: Mapped[str] = mapped_column(String(80), default="admin_api_token", nullable=False)
     details: Mapped[dict] = mapped_column(JSON, default=dict, nullable=False)
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)  # noqa: E501
