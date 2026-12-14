@@ -279,7 +279,10 @@ async def create_chat_completion(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
             detail={
                 "error": "team_request_limit_exceeded",
-                "message": "The estimated prompt, completion, or combined context exceeds this team's configured token limits.",
+                "message": (
+                    "The estimated prompt, completion, or combined context exceeds "
+                    "this team's configured token limits."
+                ),
                 "estimated_prompt_tokens": estimated_input_tokens,
                 "requested_completion_tokens": requested_completion_tokens,
             },

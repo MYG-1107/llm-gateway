@@ -4,6 +4,7 @@ import secrets
 from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Request, status
+from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -242,8 +243,9 @@ async def update_team_usage_policy(
         "allow_structured_outputs",
         "allow_response_cache",
     ):
-        if field in payload.model_fields_set:
-            setattr(team, field, getattr(payload, field))
+        value = getattr(payload, field)
+        if field in payload.model_fields_set and value is not None:
+            setattr(team, field, value)
     await session.commit()
     await session.refresh(team)
     return team
