@@ -61,7 +61,7 @@ try {
   let finished = false;
   while (!finished) {
     const { value, done } = await reader.read();
-    buffer += decoder.decode(value, { stream: !done });
+    buffer = (buffer + decoder.decode(value, { stream: !done })).replace(/\r\n/g, "\n");
 
     let boundary = buffer.indexOf("\n\n");
     while (boundary >= 0) {

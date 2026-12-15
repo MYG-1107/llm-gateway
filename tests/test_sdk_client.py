@@ -1,5 +1,6 @@
 """Tests for the synchronous and asynchronous Python clients."""
 
+import asyncio
 import json
 
 import httpx
@@ -145,45 +146,55 @@ def test_client_rejects_use_after_close() -> None:
         client.list_models()
 
 
-@pytest.mark.asyncio
-async def test_async_chat_completion_and_list_models() -> None:
-    async def handler(request: httpx.Request) -> httpx.Response:
-        if request.url.path.endswith("/models"):
-            return httpx.Response(
-                200,
-                json={"object": "list", "data": [{"id": "claude-test", "owned_by": "anthropic"}]},
-            )
-        return httpx.Response(200, json=COMPLETION)
+def test_async_chat_completion_and_list_models() -> None:
+    async def exercise() -> None:
+        async def handler(request: httpx.Request) -> httpx.Response:
+            if request.url.path.endswith("/models"):
+                return httpx.Response(
+                    200,
+                    json={"object": "list", "data": [{"id": "claude-test", "owned_by": "anthropic"}]},
+                )
+            return httpx.Response(200, json=COMPLETION)
 
-    async with AsyncGatewayClient("lgw_test", transport=httpx.MockTransport(handler)) as client:
-        completion = await client.create_chat_completion(
-            {"messages": [{"role": "user", "content": "Hi"}]}
-        )
-        models = await client.list_models()
-
-    assert completion.id == "chatcmpl-test"
-    assert models.data[0].id == "claude-test"
-
-
-@pytest.mark.asyncio
-async def test_async_stream_parses_sse_events() -> None:
-    body = (
-        'data: {"choices":[{"delta":{"content":"async"}}]}\n\n'
-        "data: [DONE]\n\n"
-    )
-
-    async def handler(request: httpx.Request) -> httpx.Response:
-        return httpx.Response(200, text=body, headers={"Content-Type": "text/event-stream"})
-
-    async with AsyncGatewayClient("lgw_test", transport=httpx.MockTransport(handler)) as client:
-        events = [
-            event
-            async for event in client.stream_chat_completion(
+        async with AsyncGatewayClient(
+            "lgw_test",
+            transport=httpx.MockTransport(handler),
+        ) as client:
+            completion = await client.create_chat_completion(
                 {"messages": [{"role": "user", "content": "Hi"}]}
             )
-        ]
+            models = await client.list_models()
 
-    assert events[0]["choices"][0]["delta"]["content"] == "async"
+        assert completion.id == "chatcmpl-test"
+        assert models.data[0].id == "claude-test"
+
+    asyncio.run(exercise())
+
+
+def test_async_stream_parses_sse_events() -> None:
+    async def exercise() -> None:
+        body = (
+            'data: {"choices":[{"delta":{"content":"async"}}]}\n\n'
+            "data: [DONE]\n\n"
+        )
+
+        async def handler(request: httpx.Request) -> httpx.Response:
+            return httpx.Response(200, text=body, headers={"Content-Type": "text/event-stream"})
+
+        async with AsyncGatewayClient(
+            "lgw_test",
+            transport=httpx.MockTransport(handler),
+        ) as client:
+            events = [
+                event
+                async for event in client.stream_chat_completion(
+                    {"messages": [{"role": "user", "content": "Hi"}]}
+                )
+            ]
+
+        assert events[0]["choices"][0]["delta"]["content"] == "async"
+
+    asyncio.run(exercise())
 
 
 def test_connection_errors_are_wrapped() -> None:

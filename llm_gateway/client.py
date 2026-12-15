@@ -180,7 +180,6 @@ class GatewayClient:
         self,
         payload: Mapping[str, Any],
         *,
-        idempotency_key: str | None = None,
         extra_headers: Mapping[str, str] | None = None,
     ) -> Iterator[dict[str, Any]]:
         """Stream decoded SSE events. The iterator owns the response until exhausted or closed."""
@@ -194,7 +193,6 @@ class GatewayClient:
                 json=stream_payload,
                 headers=_request_headers(
                     self._api_key,
-                    idempotency_key=idempotency_key,
                     extra_headers=extra_headers,
                 ),
             ) as response:
@@ -303,7 +301,6 @@ class AsyncGatewayClient:
         self,
         payload: Mapping[str, Any],
         *,
-        idempotency_key: str | None = None,
         extra_headers: Mapping[str, str] | None = None,
     ) -> AsyncIterator[dict[str, Any]]:
         """Stream parsed chat-completion events as an async iterator."""
@@ -317,7 +314,6 @@ class AsyncGatewayClient:
                 json=stream_payload,
                 headers=_request_headers(
                     self._api_key,
-                    idempotency_key=idempotency_key,
                     extra_headers=extra_headers,
                 ),
             ) as response:
