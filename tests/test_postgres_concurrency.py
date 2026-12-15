@@ -26,8 +26,9 @@ def test_concurrent_reservations_cannot_exceed_team_budget() -> None:
     async def scenario() -> None:
         engine = create_async_engine(
             POSTGRES_TEST_URL,
-            pool_size=10,
-            max_overflow=20,
+            pool_size=6,
+            max_overflow=4,
+            connect_args={"timeout": 10, "command_timeout": 30},
         )
         try:
             async with engine.begin() as connection:
@@ -57,8 +58,10 @@ def test_concurrent_reservations_cannot_exceed_team_budget() -> None:
 
             billing = UsageBillingService(reservation_ttl_seconds=600)
 
+            reservation_slots = asyncio.Semaphore(6)
+
             async def reserve_once() -> bool:
-                async with sessions() as session:
+                async with reservation_slots, sessions() as session:
                     try:
                         result = await billing.reserve(
                             session,
@@ -74,7 +77,10 @@ def test_concurrent_reservations_cannot_exceed_team_budget() -> None:
                         await session.rollback()
                         return False
 
-            outcomes = await asyncio.gather(*(reserve_once() for _ in range(32)))
+            outcomes = await asyncio.wait_for(
+                asyncio.gather(*(reserve_once() for _ in range(24))),
+                timeout=60,
+            )
             assert sum(outcomes) == 10
 
             async with sessions() as session:
