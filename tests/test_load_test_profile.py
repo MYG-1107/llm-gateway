@@ -1,53 +1,92 @@
-"""Tests for the optional Locust load profile and its safety defaults."""
+"""Static tests for the optional Locust load profile and safety defaults.
 
-import runpy
+Keep Locust/gevent out of the pytest process so the async database and Redis integration
+tests run with their normal asyncio event loop and socket implementations.
+"""
+
+import ast
 from pathlib import Path
-
-import pytest
 
 
 ROOT = Path(__file__).parents[1]
 LOCUSTFILE = ROOT / "load-tests" / "locustfile.py"
 
 
-def test_default_locust_profile_is_health_only_and_staged(monkeypatch) -> None:
-    monkeypatch.delenv("LOAD_TEST_ENABLE_CHAT", raising=False)
-    monkeypatch.delenv("LOAD_TEST_TARGET_ENV", raising=False)
-    monkeypatch.delenv("LOAD_TEST_API_KEY", raising=False)
-    monkeypatch.delenv("LOAD_TEST_ACKNOWLEDGE_PROVIDER_COSTS", raising=False)
+def _load_tree() -> ast.Module:
+    return ast.parse(LOCUSTFILE.read_text(encoding="utf-8"))
 
-    profile = runpy.run_path(str(LOCUSTFILE))
-    assert profile["CHAT_ENABLED"] is False
-    assert not hasattr(profile["GatewayUser"], "chat_completion")
 
-    shape = profile["GatewayLoadShape"]()
-    expected = [
-        (0, (1, 1)),
-        (30, (5, 1)),
-        (90, (10, 2)),
-        (150, (20, 2)),
-        (210, None),
+def test_default_locust_profile_is_health_only_and_staged() -> None:
+    tree = _load_tree()
+    source = LOCUSTFILE.read_text(encoding="utf-8")
+
+    assert 'os.getenv("LOAD_TEST_ENABLE_CHAT", "false")' in source
+    user_class = next(
+        node for node in tree.body
+        if isinstance(node, ast.ClassDef) and node.name == "GatewayUser"
+    )
+    chat_guard = next(
+        node for node in user_class.body
+        if isinstance(node, ast.If)
+        and isinstance(node.test, ast.Name)
+        and node.test.id == "CHAT_ENABLED"
+    )
+    assert any(
+        isinstance(node, ast.FunctionDef) and node.name == "chat_completion"
+        for node in chat_guard.body
+    )
+    assert "liveness" in {
+        node.name for node in user_class.body if isinstance(node, ast.FunctionDef)
+    }
+    assert "readiness" in {
+        node.name for node in user_class.body if isinstance(node, ast.FunctionDef)
+    }
+
+    shape_class = next(
+        node for node in tree.body
+        if isinstance(node, ast.ClassDef) and node.name == "GatewayLoadShape"
+    )
+    stages_assignment = next(
+        node for node in shape_class.body
+        if isinstance(node, ast.Assign)
+        and any(
+            isinstance(target, ast.Name) and target.id == "stages"
+            for target in node.targets
+        )
+    )
+    assert ast.literal_eval(stages_assignment.value) == [
+        {"duration": 30, "users": 1, "spawn_rate": 1},
+        {"duration": 90, "users": 5, "spawn_rate": 1},
+        {"duration": 150, "users": 10, "spawn_rate": 2},
+        {"duration": 210, "users": 20, "spawn_rate": 2},
     ]
-    for run_time, expected_result in expected:
-        monkeypatch.setattr(shape, "get_run_time", lambda value=run_time: value)
-        assert shape.tick() == expected_result
+    assert any(
+        isinstance(node, ast.FunctionDef) and node.name == "tick"
+        for node in shape_class.body
+    )
 
 
-def test_locust_refuses_chat_load_for_production_target(monkeypatch) -> None:
-    monkeypatch.setenv("LOAD_TEST_ENABLE_CHAT", "true")
-    monkeypatch.setenv("LOAD_TEST_TARGET_ENV", "production")
-    monkeypatch.setenv("LOAD_TEST_API_KEY", "dedicated-test-key")
-    monkeypatch.setenv("LOAD_TEST_ACKNOWLEDGE_PROVIDER_COSTS", "true")
-
-    with pytest.raises(RuntimeError, match="local or staging"):
-        runpy.run_path(str(LOCUSTFILE))
-
-
-def test_locust_requires_explicit_provider_cost_acknowledgement(monkeypatch) -> None:
-    monkeypatch.setenv("LOAD_TEST_ENABLE_CHAT", "true")
-    monkeypatch.setenv("LOAD_TEST_TARGET_ENV", "staging")
-    monkeypatch.setenv("LOAD_TEST_API_KEY", "dedicated-test-key")
-    monkeypatch.setenv("LOAD_TEST_ACKNOWLEDGE_PROVIDER_COSTS", "false")
-
-    with pytest.raises(RuntimeError, match="ACKNOWLEDGE_PROVIDER_COSTS"):
-        runpy.run_path(str(LOCUSTFILE))
+def test_chat_load_requires_non_production_target_key_and_cost_acknowledgement() -> None:
+    tree = _load_tree()
+    chat_guard = next(
+        node for node in tree.body
+        if isinstance(node, ast.If)
+        and isinstance(node.test, ast.Name)
+        and node.test.id == "CHAT_ENABLED"
+    )
+    guard_conditions = [
+        ast.unparse(node.test)
+        for node in chat_guard.body
+        if isinstance(node, ast.If)
+    ]
+    assert any(
+        "TARGET_ENV" in condition
+        and "local" in condition
+        and "staging" in condition
+        for condition in guard_conditions
+    )
+    assert any("API_KEY" in condition for condition in guard_conditions)
+    assert any("COST_ACKNOWLEDGED" in condition for condition in guard_conditions)
+    assert "LOAD_TEST_ACKNOWLEDGE_PROVIDER_COSTS" in LOCUSTFILE.read_text(
+        encoding="utf-8"
+    )
