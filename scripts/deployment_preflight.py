@@ -51,8 +51,10 @@ def parse_env_file(path: Path) -> dict[str, str]:
 
 def _is_safe_secret(value: str, minimum_length: int) -> bool:
     lowered = value.strip().lower()
+    normalized = value.strip()
     return (
-        len(value.strip()) >= minimum_length
+        len(normalized) >= minimum_length
+        and len(set(normalized)) >= min(12, minimum_length // 2)
         and not any(marker in lowered for marker in PLACEHOLDER_MARKERS)
     )
 
@@ -256,6 +258,7 @@ def main() -> int:
     args = parser.parse_args()
 
     environment: dict[str, str] = {}
+    extra_results: list[CheckResult] = []
     if args.env_file:
         if not args.env_file.is_file():
             parser.error(f"Environment file does not exist: {args.env_file}")
@@ -266,10 +269,16 @@ def main() -> int:
         if os.name == "posix":
             mode = stat.S_IMODE(args.env_file.stat().st_mode)
             if mode & 0o077:
-                print("WARN  ENV_FILE_PERMISSIONS: restrict the environment file with chmod 600.")
+                extra_results.append(
+                    CheckResult(
+                        "ENV_FILE_PERMISSIONS",
+                        "warning",
+                        "Restrict the environment file with chmod 600.",
+                    )
+                )
 
     environment.update(os.environ)
-    results = run_preflight(environment)
+    results = run_preflight(environment) + extra_results
     for result in results:
         print(f"{result.level.upper():5}  {result.name}: {result.detail}")
 

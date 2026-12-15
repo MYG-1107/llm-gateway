@@ -9,9 +9,9 @@ from scripts.post_deploy_smoke import HttpResult, run_smoke_checks
 def production_environment() -> dict[str, str]:
     return {
         "APP_ENV": "production",
-        "ADMIN_API_TOKEN": "a" * 40,
-        "POSTGRES_PASSWORD": "p" * 32,
-        "GRAFANA_ADMIN_PASSWORD": "g" * 32,
+        "ADMIN_API_TOKEN": "A9!vK2#qR7$xP4@tM8^nD3&zF6*wH1",
+        "POSTGRES_PASSWORD": "Pg!7mQ2$kR9@vL4#xT8^nC3&wF6*zH1",
+        "GRAFANA_ADMIN_PASSWORD": "Gf@8rL3!pS6#xV1$kQ9^mD4&wH7*zT2",
         "ALLOWED_HOSTS": '["gateway.example.com","gateway"]',
         "PUBLIC_HOSTNAME": "gateway.example.com",
         "DATABASE_URL": "postgresql+asyncpg://gateway:secret@postgres:5432/llm_gateway",
@@ -19,7 +19,7 @@ def production_environment() -> dict[str, str]:
         "GATEWAY_IMAGE": "ghcr.io/example/llm-gateway@sha256:" + ("a" * 64),
         "DEFAULT_PROVIDER": "openai",
         "OPENAI_API_KEY": "provider-secret-value",
-        "METRICS_BEARER_TOKEN": "m" * 40,
+        "METRICS_BEARER_TOKEN": "Mt!5rQ8#vL2$kX9^pD4&wH7*zS3@cN1",
         "HSTS_ENABLED": "true",
     }
 
@@ -53,6 +53,18 @@ def test_production_preflight_rejects_reused_and_placeholder_secrets() -> None:
     failed = {result.name for result in results if result.level == "error"}
 
     assert {"POSTGRES_PASSWORD", "SECRET_SEPARATION"} <= failed
+
+
+def test_production_preflight_rejects_long_but_low_diversity_secret() -> None:
+    environment = production_environment()
+    environment["ADMIN_API_TOKEN"] = "x" * 48
+
+    results = run_preflight(environment)
+
+    assert any(
+        result.name == "ADMIN_API_TOKEN" and result.level == "error"
+        for result in results
+    )
 
 
 def test_production_preflight_warns_when_metrics_token_is_not_dedicated() -> None:
