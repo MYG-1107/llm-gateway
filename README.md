@@ -4,7 +4,7 @@ A multi-provider LLM gateway built with FastAPI. It provides one normalized chat
 API for OpenAI, Anthropic Claude, and Ollama, with team API-key authentication, distributed
 request/token quotas, persistent usage accounting, and daily/monthly spending budgets.
 
-> **Status:** Phases 1–18 are implemented; Phase 19 adds service-level objectives, Prometheus alerting, and operational dashboards. The gateway includes
+> **Status:** Phases 1–19 are implemented; Phase 20 adds repeatable performance, distributed-quota, and database-resilience verification. The gateway includes
 > provider adapters, team authentication, Redis quotas, budgets, provider failover, circuit breakers,
 > observability, streaming, evaluation, distributed routing, structured JSON outputs, and
 > provider-neutral tool calling.
@@ -949,7 +949,18 @@ charges.
 18. **Phase 18 — Security verification and hardening:** regression tests for key scopes, token quotas,
     quota refunds, credential-safe audit output, and a documented threat model. Implemented.
 19. **Phase 19 — Advanced observability and SLOs:** Prometheus SLI/SLO recording rules, error-budget
-    burn-rate and provider alerts, Grafana SLO panels, and operational guidance. In progress.
+    burn-rate and provider alerts, Grafana SLO panels, and operational guidance. Implemented.
+20. **Phase 20 — Performance, scalability, and resilience:** staged Locust workloads, shared Redis
+    quota contention tests, concurrent PostgreSQL budget tests, and dependency-failure verification. In progress.
+
+## Performance and resilience verification
+
+Phase 20 adds a staged, health/readiness-first Locust profile and integration tests that exercise
+shared Redis quotas through independent limiter clients and concurrent budget reservations against
+PostgreSQL. These checks validate important distributed coordination paths, but they are not a
+substitute for a measured multi-replica staging deployment or a capacity guarantee. See
+[load-tests/README.md](load-tests/README.md) and the performance/resilience section in
+[docs/DEPLOYMENT.md](docs/DEPLOYMENT.md).
 
 ## Security boundary
 
