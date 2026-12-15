@@ -69,7 +69,7 @@ jobs:
         run: pip-audit --skip-editable
 
       - name: Compile application, tests, and load-test scripts
-        run: python -m compileall -q app tests load-tests
+        run: python -m compileall -q app llm_gateway tests examples/python load-tests
 
       - name: Validate database migrations
         env:
@@ -77,7 +77,20 @@ jobs:
         run: alembic upgrade head
 
       - name: Run tests
-        run: python -m pytest --cov=app --cov-report=term-missing
+        run: python -m pytest --cov=app --cov=llm_gateway --cov-report=term-missing
+
+      - name: Set up Node.js
+        if: matrix.python-version == '3.13'
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Type-check TypeScript integration examples
+        if: matrix.python-version == '3.13'
+        working-directory: examples/typescript
+        run: |
+          npm install --no-audit --no-fund
+          npm run typecheck
 
       - name: Validate Prometheus configuration and SLO rules
         if: matrix.python-version == '3.13'
@@ -92,7 +105,7 @@ jobs:
       - name: Smoke-test Python 3.13 container runtime
         if: matrix.python-version == '3.13'
         run: |
-          docker run --rm --entrypoint python llm-gateway:ci -c "import sys; assert sys.version_info[:2] == (3, 13), sys.version; import app.main; assert app.main.app.version == '0.17.0'; print('Python 3.13 container runtime smoke test passed')"
+          docker run --rm --entrypoint python llm-gateway:ci -c "import sys; assert sys.version_info[:2] == (3, 13), sys.version; import app.main; assert app.main.app.version == '0.18.0'; print('Python 3.13 container runtime smoke test passed')"
 
       - name: Validate Docker Compose configuration
         if: matrix.python-version == '3.13'

@@ -4,12 +4,15 @@ A multi-provider LLM gateway built with FastAPI. It provides one normalized chat
 API for OpenAI, Anthropic Claude, and Ollama, with team API-key authentication, distributed
 request/token quotas, persistent usage accounting, and daily/monthly spending budgets.
 
-> **Status:** Phases 1–19 are implemented; Phase 20 adds repeatable performance, distributed-quota, and database-resilience verification. The gateway includes
+> **Status:** Phases 1–21 are implemented; Phase 21 adds a typed Python client SDK, TypeScript integration examples, and developer onboarding documentation. The gateway includes
 > provider adapters, team authentication, Redis quotas, budgets, provider failover, circuit breakers,
 > observability, streaming, evaluation, distributed routing, structured JSON outputs, and
 > provider-neutral tool calling.
 
 ## Features
+
+- Typed synchronous and asynchronous Python client SDK with chat completions, model discovery, SSE streaming, structured API errors, and injectable HTTP transports.
+- TypeScript / Node.js fetch examples for normal and streamed chat completions.
 
 - Shared provider interface for OpenAI, Anthropic, and Ollama.
 - Normalized chat-completions endpoint with OpenAI-compatible Server-Sent Events (SSE) streaming.
@@ -49,6 +52,10 @@ request/token quotas, persistent usage accounting, and daily/monthly spending bu
 - Dependency auditing, Docker/Compose CI validation, tagged GHCR release workflow, and Dependabot updates.
 - Opt-in Locust load scenarios that disable chat traffic unless explicitly enabled.
 - Alembic migrations, automated tests, Ruff, and GitHub Actions.
+
+## Client SDK and integrations
+
+The repository includes a typed Python client and TypeScript examples. See [docs/CLIENT_INTEGRATION.md](docs/CLIENT_INTEGRATION.md) for authentication setup, sync/async Python usage, SSE streaming, error handling, idempotency guidance, and Node.js examples. The TypeScript samples use server-side fetch; never place a gateway team key in browser code or a public frontend bundle.
 
 ## Architecture
 
