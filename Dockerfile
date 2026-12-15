@@ -12,6 +12,7 @@ RUN groupadd --gid 10001 appuser \
 
 COPY pyproject.toml README.md alembic.ini ./
 COPY app ./app
+COPY llm_gateway ./llm_gateway
 COPY migrations ./migrations
 
 RUN python -m pip install --no-cache-dir .

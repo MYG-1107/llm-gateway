@@ -1,4 +1,4 @@
-name: Publish container image
+name: Validate and publish release
 
 on:
   push:
@@ -7,19 +7,108 @@ on:
 
 permissions:
   contents: read
-  packages: write
 
 concurrency:
-  group: container-release-${{ github.ref }}
+  group: release-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
-  publish:
-    name: Build and publish to GHCR
+  verify:
+    name: Verify release candidate
     runs-on: ubuntu-latest
+    services:
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 20
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: gateway
+          POSTGRES_PASSWORD: release-test-postgres-password
+          POSTGRES_DB: llm_gateway_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U gateway -d llm_gateway_test"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 20
+    env:
+      REDIS_TEST_URL: redis://localhost:6379/1
+      POSTGRES_TEST_URL: postgresql+asyncpg://gateway:release-test-postgres-password@localhost:5432/llm_gateway_test
     steps:
-      - name: Check out repository
+      - name: Check out tagged commit
         uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Confirm tag points to a commit on main
+        run: |
+          git fetch origin main --quiet
+          git merge-base --is-ancestor "$GITHUB_SHA" origin/main
+
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+          cache: pip
+          cache-dependency-path: pyproject.toml
+
+      - name: Install project and verification dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e ".[dev,load]"
+
+      - name: Validate tag, package, API, and changelog versions
+        run: python scripts/validate_release.py --tag "$GITHUB_REF_NAME"
+
+      - name: Run Ruff
+        run: python -m ruff check .
+
+      - name: Audit Python dependencies
+        run: pip-audit --skip-editable
+
+      - name: Compile Python source
+        run: python -m compileall -q app llm_gateway tests examples/python load-tests scripts
+
+      - name: Validate database migrations
+        env:
+          DATABASE_URL: sqlite+aiosqlite:///./migration-release.db
+        run: alembic upgrade head
+
+      - name: Run test suite against Redis and PostgreSQL
+        run: python -m pytest --cov=app --cov=llm_gateway --cov-report=term-missing
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Type-check TypeScript examples
+        working-directory: examples/typescript
+        run: |
+          npm install --no-audit --no-fund
+          npm run typecheck
+
+  publish:
+    name: Build and publish versioned image
+    needs: verify
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Check out verified tagged commit
+        uses: actions/checkout@v7
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
 
       - name: Log in to GitHub Container Registry
         uses: docker/login-action@v4
@@ -28,7 +117,7 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Generate image tags and labels
+      - name: Generate immutable version and commit tags
         id: metadata
         uses: docker/metadata-action@v6
         with:
@@ -36,8 +125,10 @@ jobs:
           tags: |
             type=ref,event=tag
             type=sha,format=long
+            type=raw,value=latest,enable=${{ !contains(github.ref_name, '-') }}
 
-      - name: Build and publish image
+      - name: Build and publish image with SBOM and provenance
+        id: build
         uses: docker/build-push-action@v7
         with:
           context: .
@@ -45,3 +136,10 @@ jobs:
           push: true
           tags: ${{ steps.metadata.outputs.tags }}
           labels: ${{ steps.metadata.outputs.labels }}
+          sbom: true
+          provenance: mode=max
+
+      - name: Record image digest
+        run: |
+          echo "Published image digest: ${{ steps.build.outputs.digest }}"
+          echo "Use this immutable digest for production deployment."
