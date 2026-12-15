@@ -9,7 +9,7 @@ from scripts.post_deploy_smoke import HttpResult, run_smoke_checks
 def production_environment() -> dict[str, str]:
     return {
         "APP_ENV": "production",
-        "ADMIN_API_TOKEN": "A9!vK2#qR7$xP4@tM8^nD3&zF6*wH1",
+        "ADMIN_API_TOKEN": "A9!vK2#qR7$xP4@tM8^nD3&zF6*wH12!",
         "POSTGRES_PASSWORD": "Pg!7mQ2$kR9@vL4#xT8^nC3&wF6*zH1",
         "GRAFANA_ADMIN_PASSWORD": "Gf@8rL3!pS6#xV1$kQ9^mD4&wH7*zT2",
         "ALLOWED_HOSTS": '["gateway.example.com","gateway"]',
@@ -19,7 +19,7 @@ def production_environment() -> dict[str, str]:
         "GATEWAY_IMAGE": "ghcr.io/example/llm-gateway@sha256:" + ("a" * 64),
         "DEFAULT_PROVIDER": "openai",
         "OPENAI_API_KEY": "provider-secret-value",
-        "METRICS_BEARER_TOKEN": "Mt!5rQ8#vL2$kX9^pD4&wH7*zS3@cN1",
+        "METRICS_BEARER_TOKEN": "Mt!5rQ8#vL2$kX9^pD4&wH7*zS3@cN18#",
         "HSTS_ENABLED": "true",
     }
 
