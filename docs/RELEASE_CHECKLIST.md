@@ -19,6 +19,8 @@ environment, provider account, database, backup process, or load balancer is rea
 - [ ] Complete a staging load test with a dedicated team, explicit spend ceiling, and saved results.
 - [ ] Run a PostgreSQL backup and restore drill in an isolated environment and record achieved recovery point/time.
 - [ ] Configure and test alert notifications; Prometheus alert state alone is not a delivered notification.
+- [ ] Run `python scripts/deployment_preflight.py --env-file .env --strict` against the production configuration.
+- [ ] Run `python scripts/post_deploy_smoke.py --require-api-key` with a dedicated test-team API key after deployment.
 - [ ] Confirm TLS, allowed hosts, administrative endpoint restrictions, secret storage, and log redaction.
 
 ## 2. Create the tag

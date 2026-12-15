@@ -96,6 +96,9 @@ documented schema complexity limits.
 
 ## 3. Verify the deployment
 
+Run the automated non-billable deployment checks described in [docs/OPERATIONS_ACCEPTANCE.md](OPERATIONS_ACCEPTANCE.md): the production preflight validates configuration before Compose is applied, and the post-deployment smoke test verifies health, metrics authentication, and team-key model discovery without issuing a model completion request.
+
+
 Check the application liveness and readiness endpoints from the host:
 
 ~~~bash
