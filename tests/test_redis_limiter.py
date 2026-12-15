@@ -152,3 +152,65 @@ def test_redis_rate_limiter_enforces_token_and_request_buckets() -> None:
             await limiter.aclose()
 
     asyncio.run(scenario())
+
+
+
+def test_shared_redis_quota_is_atomic_across_independent_limiter_instances() -> None:
+    async def scenario() -> None:
+        prefix = f"pytest-distributed-{uuid4().hex}"
+        clients = [
+            Redis.from_url(REDIS_TEST_URL, decode_responses=True)
+            for _ in range(4)
+        ]
+        limiters = [
+            RedisTokenBucketLimiter(client, key_prefix=prefix)
+            for client in clients
+        ]
+        team_id = str(uuid4())
+        key_only_team_id = str(uuid4())
+
+        try:
+            team_limited = await asyncio.gather(
+                *(
+                    limiters[index % len(limiters)].consume(
+                        team_id=team_id,
+                        requests_per_minute=17,
+                        tokens_per_minute=1000,
+                        estimated_tokens=1,
+                        api_key_id=f"worker-key-{index % 3}",
+                        api_key_requests_per_minute=10,
+                        api_key_tokens_per_minute=500,
+                    )
+                    for index in range(120)
+                )
+            )
+            assert sum(decision.allowed for decision in team_limited) == 17
+
+            key_limited = await asyncio.gather(
+                *(
+                    limiters[index % len(limiters)].consume(
+                        team_id=key_only_team_id,
+                        requests_per_minute=30,
+                        tokens_per_minute=1000,
+                        estimated_tokens=1,
+                        api_key_id="one-shared-key",
+                        api_key_requests_per_minute=7,
+                        api_key_tokens_per_minute=500,
+                    )
+                    for index in range(80)
+                )
+            )
+            assert sum(decision.allowed for decision in key_limited) == 7
+            assert all(
+                decision.limit_type == "key_requests"
+                for decision in key_limited
+                if not decision.allowed
+            )
+        finally:
+            await clients[0].delete(
+                f"{prefix}:rate-limit:team:{team_id}",
+                f"{prefix}:rate-limit:team:{key_only_team_id}",
+            )
+            await asyncio.gather(*(client.aclose() for client in clients))
+
+    asyncio.run(scenario())

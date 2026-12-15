@@ -149,7 +149,7 @@ observations contain only EWMA latency, transient-failure rate, counts, and time
 automatically according to ROUTING_OBSERVATION_TTL_SECONDS (one hour by default). Model names are
 hashed in observation keys, and prompts, responses, API keys, and team identifiers are not stored.
 
-## 6. Safe load testing
+## 6. Safe load and resilience testing
 
 Install the optional load-test dependencies:
 
@@ -157,17 +157,52 @@ Install the optional load-test dependencies:
 python -m pip install -e ".[load]"
 ~~~
 
-Run health-only traffic first:
+Start a local stack and run the staged health/readiness workload first:
 
 ~~~bash
-locust -f load-tests/locustfile.py --host http://127.0.0.1:8000
+docker compose up --build -d
+mkdir -p artifacts
+locust -f load-tests/locustfile.py --headless \
+  --host http://127.0.0.1:8000 \
+  --csv artifacts/gateway-health
 ~~~
 
-Chat-completion load is disabled by default. To enable it, set
-`LOAD_TEST_ENABLE_CHAT=true` and provide a dedicated staging `LOAD_TEST_API_KEY`. Use a
-test team with a low daily/monthly budget, a small completion limit, and an explicitly configured
-model price. Chat load can incur provider charges or consume local inference capacity. Never run
-chat load against production without an approved change window and budget.
+The default staged profile increases from 1 to 5, 10, and 20 virtual users over approximately
+four minutes. It exercises liveness and readiness only; readiness checks the database and Redis.
+Locust reports request throughput, failures, and latency percentiles. Keep the raw CSV files with
+the tested commit SHA, machine size, Docker resource limits, and environment notes so results can
+be compared meaningfully. Start with this profile, inspect resource use and error rates, then
+increase stages deliberately rather than treating the sample user counts as a capacity target.
+
+Chat-completion load is disabled by default. Enabling it requires all of the following:
+
+- `LOAD_TEST_ENABLE_CHAT=true`
+- `LOAD_TEST_TARGET_ENV=local` or `staging`
+- `LOAD_TEST_API_KEY` set to a dedicated test key
+- `LOAD_TEST_ACKNOWLEDGE_PROVIDER_COSTS=true`
+
+Chat load can incur provider charges or consume local inference capacity. Use a dedicated test
+team with low token limits and a strict budget, a short run window, and a known model price.
+Never run chat load against production or use customer credentials. A local Ollama-backed stack
+is preferred when validating request-path behavior without hosted-provider charges.
+
+### Distributed and dependency-resilience checks
+
+The Redis integration suite creates multiple independent Redis clients and limiter instances that
+share one key namespace. It verifies that concurrent requests across those instances cannot exceed
+the same team and per-key token buckets. The PostgreSQL integration test concurrently attempts
+budget reservations against one team and verifies the team's locked budget ceiling is not exceeded.
+CI runs these against Redis and PostgreSQL service containers; the ordinary unit suite continues to
+use isolated SQLite fixtures.
+
+The stock Compose gateway service publishes a fixed host port, so it is not intended to be scaled
+directly with `docker compose up --scale gateway=N`. For a real multi-replica capacity exercise,
+deploy multiple gateway instances behind a load balancer or use an orchestrator, point every
+replica at the same PostgreSQL and Redis services, run migrations once per release, and keep
+Prometheus/Grafana private. Exercise instance restart, Redis unavailability, PostgreSQL
+unavailability, and recovery in an isolated staging environment. The automated tests verify
+coordination and expected degradation policies; they do not simulate a full production failover
+or certify a particular replica count.
 
 ## 7. Incident checks
 
