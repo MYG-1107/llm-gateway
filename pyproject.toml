@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "llm-gateway"
-version = "0.17.0"
-description = "Multi-provider LLM gateway with model limits, team usage governance, response caching, idempotency, tool calling, structured outputs, streaming, routing, budgets, and observability."
+version = "0.18.0"
+description = "Multi-provider LLM gateway with a typed Python client SDK, usage governance, streaming, routing, budgets, and observability."
 readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [
@@ -38,7 +38,7 @@ dev = [
 load = ["locust>=2.48.0,<3.0"]
 
 [tool.setuptools.packages.find]
-include = ["app*"]
+include = ["app*", "llm_gateway*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
