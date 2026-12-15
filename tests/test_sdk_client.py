@@ -113,7 +113,11 @@ def test_sync_stream_parses_events_and_stops_at_done_marker() -> None:
         return httpx.Response(200, text=body, headers={"Content-Type": "text/event-stream"})
 
     with GatewayClient("lgw_test", transport=httpx.MockTransport(handler)) as client:
-        events = list(client.stream_chat_completion({"messages": [{"role": "user", "content": "Hi"}]}))
+        events = list(
+            client.stream_chat_completion(
+                {"messages": [{"role": "user", "content": "Hi"}]}
+            )
+        )
 
     assert len(events) == 2
     assert events[1]["choices"][0]["delta"]["content"] == "Hello"
@@ -163,7 +167,10 @@ def test_async_chat_completion_and_list_models() -> None:
             if request.url.path.endswith("/models"):
                 return httpx.Response(
                     200,
-                    json={"object": "list", "data": [{"id": "claude-test", "owned_by": "anthropic"}]},
+                    json={
+                        "object": "list",
+                        "data": [{"id": "claude-test", "owned_by": "anthropic"}],
+                    },
                 )
             return httpx.Response(200, json=COMPLETION)
 

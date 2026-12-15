@@ -156,7 +156,9 @@ class GatewayClient:
         try:
             return ChatCompletion.model_validate(response.json())
         except (ValueError, TypeError) as exc:
-            raise GatewayProtocolError("The gateway returned an invalid chat completion response.") from exc
+            raise GatewayProtocolError(
+                "The gateway returned an invalid chat completion response."
+            ) from exc
 
     def list_models(
         self,
@@ -176,7 +178,9 @@ class GatewayClient:
         try:
             return ModelList.model_validate(response.json())
         except (ValueError, TypeError) as exc:
-            raise GatewayProtocolError("The gateway returned an invalid model list response.") from exc
+            raise GatewayProtocolError(
+                "The gateway returned an invalid model list response."
+            ) from exc
 
     def stream_chat_completion(
         self,
