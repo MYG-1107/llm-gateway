@@ -90,6 +90,17 @@ def test_sync_api_error_preserves_gateway_error_details() -> None:
     assert "quota" in captured.value.message
 
 
+def test_non_stream_method_rejects_streaming_payload() -> None:
+    with GatewayClient(
+        "lgw_test",
+        transport=httpx.MockTransport(lambda request: httpx.Response(200, json=COMPLETION)),
+    ) as client:
+        with pytest.raises(ValueError, match="stream_chat_completion"):
+            client.create_chat_completion(
+                {"messages": [{"role": "user", "content": "Hi"}], "stream": True}
+            )
+
+
 def test_sync_stream_parses_events_and_stops_at_done_marker() -> None:
     body = (
         'data: {"id":"stream-1","choices":[{"delta":{"role":"assistant"}}]}\n\n'

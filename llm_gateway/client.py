@@ -138,6 +138,8 @@ class GatewayClient:
     ) -> ChatCompletion:
         """Create a non-streaming completion. Idempotency keys apply to retryable operations."""
         self._ensure_open()
+        if payload.get("stream"):
+            raise ValueError("Use stream_chat_completion for streaming requests.")
         try:
             response = self._http.post(
                 f"{self._base_url}/v1/chat/completions",
@@ -259,6 +261,8 @@ class AsyncGatewayClient:
     ) -> ChatCompletion:
         """Create one non-streaming chat completion."""
         self._ensure_open()
+        if payload.get("stream"):
+            raise ValueError("Use stream_chat_completion for streaming requests.")
         try:
             response = await self._http.post(
                 f"{self._base_url}/v1/chat/completions",
