@@ -52,10 +52,27 @@ Render the Compose configuration before applying it:
 docker compose config --quiet
 ~~~
 
-Build and start the stack:
+For a local source build, keep GATEWAY_IMAGE=llm-gateway:local and build the stack:
 
 ~~~bash
 docker compose up --build -d
+docker compose ps
+docker compose logs --tail=100 migrate gateway
+~~~
+
+For a tagged deployment, set GATEWAY_IMAGE to the exact GHCR image digest recorded for the
+release (not a floating latest tag):
+
+~~~dotenv
+GATEWAY_IMAGE=ghcr.io/myg-1107/llm-gateway@sha256:REPLACE_WITH_VERIFIED_DIGEST
+~~~
+
+Authenticate to GHCR if the package is private, then pull and start without rebuilding source on
+the production host:
+
+~~~bash
+docker compose pull migrate gateway
+docker compose up --no-build --pull never -d
 docker compose ps
 docker compose logs --tail=100 migrate gateway
 ~~~
@@ -120,8 +137,11 @@ paging) before treating Prometheus alert states as delivered incident notificati
 ## 4. Release and rollback
 
 CI validates lint, migrations, tests, dependency vulnerabilities, Docker build, and Compose
-configuration for every pull request. Pushing a version tag such as `v0.11.0` builds and publishes
-the container image to GitHub Container Registry.
+configuration for every pull request. Pushing a SemVer tag such as v1.0.0 runs the release gate.
+The tag must be an ancestor of main, match both the Python package and FastAPI application versions,
+and have a dated changelog entry. The workflow reruns the Python/Redis/PostgreSQL checks and
+TypeScript type-check before publishing the GHCR image with SBOM and provenance metadata. See
+docs/RELEASE_CHECKLIST.md for tag, digest-pinning, deployment, verification, and rollback procedures.
 
 For a production release:
 
@@ -130,7 +150,7 @@ For a production release:
 3. Publish and record the immutable image digest for the release.
 4. Apply database migrations once with the release image.
 5. Roll out the gateway image and verify readiness, logs, metrics, and provider health.
-6. Keep the prior image digest available for application rollback.
+6. Keep the prior image digest available for application rollback. Restore the previous GATEWAY_IMAGE digest and repeat the pull/up commands only after reviewing schema compatibility.
 
 Database migrations are not automatically reversed during rollback. Check migration compatibility
 before rolling back application code; take a fresh backup before any destructive schema action.
@@ -231,3 +251,5 @@ or certify a particular replica count.
 - [ ] Any live evaluation uses synthetic data, active prices, an explicit `--live` flag, and a reviewed spend ceiling.
 - [ ] Health checks, alerts, traces, metrics, and Grafana dashboards have been tested.
 - [ ] Load testing was run against a staging environment with an explicit budget.
+- [ ] The deployed image is pinned by digest and the release SBOM/provenance are retained.
+- [ ] The release tag, package version, FastAPI version, and changelog entry match.

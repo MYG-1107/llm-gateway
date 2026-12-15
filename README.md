@@ -4,7 +4,7 @@ A multi-provider LLM gateway built with FastAPI. It provides one normalized chat
 API for OpenAI, Anthropic Claude, and Ollama, with team API-key authentication, distributed
 request/token quotas, persistent usage accounting, and daily/monthly spending budgets.
 
-> **Status:** Phases 1–21 are implemented; Phase 21 adds a typed Python client SDK, TypeScript integration examples, and developer onboarding documentation. The gateway includes
+> **Status:** v1.0.0 release candidate preparation. Phases 1–22 cover the gateway, SDK, distributed controls, observability, deployment runbooks, and release verification. The v1.0.0 tag and production rollout are not created by this pull request. The gateway includes
 > provider adapters, team authentication, Redis quotas, budgets, provider failover, circuit breakers,
 > observability, streaming, evaluation, distributed routing, structured JSON outputs, and
 > provider-neutral tool calling.
@@ -13,6 +13,7 @@ request/token quotas, persistent usage accounting, and daily/monthly spending bu
 
 - Typed synchronous and asynchronous Python client SDK with chat completions, model discovery, SSE streaming, structured API errors, and injectable HTTP transports.
 - TypeScript / Node.js fetch examples for normal and streamed chat completions.
+- Version-locked v1.0.0 release validation, tag/version/changelog consistency checks, and a gated GHCR build that emits SBOM and provenance attestations.
 
 - Shared provider interface for OpenAI, Anthropic, and Ollama.
 - Normalized chat-completions endpoint with OpenAI-compatible Server-Sent Events (SSE) streaming.
@@ -52,6 +53,10 @@ request/token quotas, persistent usage accounting, and daily/monthly spending bu
 - Dependency auditing, Docker/Compose CI validation, tagged GHCR release workflow, and Dependabot updates.
 - Opt-in Locust load scenarios that disable chat traffic unless explicitly enabled.
 - Alembic migrations, automated tests, Ruff, and GitHub Actions.
+
+## Release readiness
+
+The project is prepared for a version-matched v1.0.0 release. Read [docs/RELEASE_CHECKLIST.md](docs/RELEASE_CHECKLIST.md) before tagging. The release workflow verifies that the tag is on main, matches pyproject.toml and the FastAPI version, and has a changelog entry before running the release test suite and publishing the container with SBOM and provenance metadata. No production deployment or v1.0.0 tag is performed automatically by this pull request.
 
 ## Client SDK and integrations
 
@@ -958,7 +963,13 @@ charges.
 19. **Phase 19 — Advanced observability and SLOs:** Prometheus SLI/SLO recording rules, error-budget
     burn-rate and provider alerts, Grafana SLO panels, and operational guidance. Implemented.
 20. **Phase 20 — Performance, scalability, and resilience:** staged Locust workloads, shared Redis
-    quota contention tests, concurrent PostgreSQL budget tests, and dependency-failure verification. In progress.
+    quota contention tests, concurrent PostgreSQL budget tests, and dependency-failure verification. Implemented.
+21. **Phase 21 — Developer experience and integrations:** synchronous/asynchronous Python SDK,
+    TypeScript examples, SSE client support, and onboarding documentation. Implemented.
+22. **Phase 22 — Production and v1.0.0 release readiness:** tag/version/changelog validation, repeatable
+    release testing, SBOM/provenance container publication, pinned-image Compose deployment, and
+    production acceptance/rollback procedures. Implemented as release preparation; live production
+    acceptance remains environment-specific.
 
 ## Performance and resilience verification
 
