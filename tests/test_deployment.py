@@ -13,6 +13,8 @@ def test_compose_migrations_run_once_before_gateway_startup() -> None:
     services = compose["services"]
 
     assert services["migrate"]["command"] == ["alembic", "upgrade", "head"]
+    assert services["migrate"]["image"] == "${GATEWAY_IMAGE:-llm-gateway:local}"
+    assert services["gateway"]["image"] == "${GATEWAY_IMAGE:-llm-gateway:local}"
     assert (
         services["gateway"]["depends_on"]["migrate"]["condition"]
         == "service_completed_successfully"
@@ -49,9 +51,29 @@ def test_release_workflow_publishes_tagged_container_images() -> None:
         (ROOT / ".github/workflows/release-container.yml").read_text(encoding="utf-8")
     )
 
-    assert workflow["permissions"]["packages"] == "write"
-    assert any("docker/build-push-action" in step.get("uses", "")
-               for step in workflow["jobs"]["publish"]["steps"])
+    verify = workflow["jobs"]["verify"]
+    publish = workflow["jobs"]["publish"]
+
+    assert publish["needs"] == "verify"
+    assert publish["permissions"]["packages"] == "write"
+    assert any(
+        "docker/build-push-action" in step.get("uses", "")
+        for step in publish["steps"]
+    )
+    assert any(
+        step["name"] == "Confirm tag points to a commit on main"
+        for step in verify["steps"]
+    )
+    assert any(
+        step["name"] == "Validate tag, package, API, and changelog versions"
+        for step in verify["steps"]
+    )
+    build_step = next(
+        step for step in publish["steps"]
+        if step.get("id") == "build"
+    )
+    assert build_step["with"]["sbom"] is True
+    assert build_step["with"]["provenance"] == "mode=max"
 
 
 def test_container_runs_as_non_root_with_healthcheck_and_no_startup_migration() -> None:
@@ -78,6 +100,7 @@ def test_ci_tests_python_311_and_313_and_smoke_tests_313_container() -> None:
     assert docker_smoke["if"] == "matrix.python-version == '3.13'"
     assert "sys.version_info[:2] == (3, 13)" in docker_smoke["run"]
     assert "import app.main" in docker_smoke["run"]
+    assert "llm_gateway" in docker_smoke["run"]
 
 
 
