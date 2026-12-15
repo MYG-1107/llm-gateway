@@ -201,7 +201,10 @@ def run_preflight(environment: dict[str, str]) -> list[CheckResult]:
         add(
             "METRICS_BEARER_TOKEN",
             False,
-            "A dedicated metrics token is recommended; the application falls back to ADMIN_API_TOKEN.",
+            (
+                "A dedicated metrics token is recommended; the application "
+                "falls back to ADMIN_API_TOKEN."
+            ),
             level="warning",
         )
     else:
@@ -211,7 +214,10 @@ def run_preflight(environment: dict[str, str]) -> list[CheckResult]:
             metrics_ok,
             "Dedicated metrics token is strong and differs from the admin token."
             if metrics_ok
-            else "METRICS_BEARER_TOKEN must be a non-placeholder secret of at least 32 characters and differ from ADMIN_API_TOKEN.",
+            else (
+                "METRICS_BEARER_TOKEN must be a non-placeholder secret of at least "
+                "32 characters and differ from ADMIN_API_TOKEN."
+            ),
         )
 
     if environment.get("HSTS_ENABLED", "").strip().lower() != "true":
